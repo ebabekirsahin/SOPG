@@ -1974,7 +1974,7 @@ GOL_BAHSI_1: [pazar] — [gerekçe, max 12 kelime] — GÜVENİLİRLİK: [YÜKSE
 GOL_BAHSI_2: [pazar] — [gerekçe, max 12 kelime] — GÜVENİLİRLİK: [YÜKSEK/ORTA/DÜŞÜK]
 GOL_BAHSI_3: [pazar] — [gerekçe, max 12 kelime] — GÜVENİLİRLİK: [YÜKSEK/ORTA/DÜŞÜK]
 
-Pazar seçenekleri: "İY 0.5 ÜST", "İY 0.5 ALT", "İY 1.5 ÜST", "İY KG VAR", "İY KG YOK",
+Pazar seçenekleri: "İY 0.5 ÜST", "İY 0.5 ALT", "İY 1.5 ÜST", "İY 1.5 ALT", "İY 2.5 ÜST", "İY 2.5 ALT", "İY KG VAR", "İY KG YOK",
 "2.5 ÜST", "2.5 ALT", "3.5 ÜST", "KG VAR", "KG YOK",
 "Sonraki gol EV ({h})", "Sonraki gol DEP ({a})", "Gol YOK (0.5 Alt)"
 
@@ -2400,10 +2400,12 @@ def compute_stats(ms_mat, ht_mat, joint_model=None):
     u15 = _sum_pct(ms_mat, lambda h, a: h + a > 1)
     u25 = _sum_pct(ms_mat, lambda h, a: h + a > 2)
     u35 = _sum_pct(ms_mat, lambda h, a: h + a > 3)
-    u45 = _sum_pct(ms_mat, lambda h, a: h + a > 4)
+    u45 = _sum_pct(ms_mat, lambda h, a: h + a >= 5)
+    u6 = _sum_pct(ms_mat, lambda h, a: h + a >= 6)
     kg = _sum_pct(ms_mat, lambda h, a: h > 0 and a > 0)
     ht_o05 = _sum_pct(ht_mat, lambda h, a: h + a > 0)
     ht_o15 = _sum_pct(ht_mat, lambda h, a: h + a > 1)
+    ht_o25 = _sum_pct(ht_mat, lambda h, a: h + a > 2)
     return {
         "model_available": True,
         "p1": round(p1, 2), "px": round(px, 2), "p2": round(p2, 2),
@@ -2412,9 +2414,11 @@ def compute_stats(ms_mat, ht_mat, joint_model=None):
         "u15": round(u15, 2), "alt15": round(max(0.0, 100 - u15), 2),
         "u25": round(u25, 2), "alt25": round(max(0.0, 100 - u25), 2),
         "u35": round(u35, 2), "alt35": round(max(0.0, 100 - u35), 2),
-        "u45": round(u45, 2),
+        "u45": round(u45, 2), "alt45": round(max(0.0, 100 - u45), 2),
+        "u6": round(u6, 2),
         "ht_o05": round(ht_o05, 2), "ht_u05": round(max(0.0, 100 - ht_o05), 2),
         "ht_o15": round(ht_o15, 2), "ht_u15": round(max(0.0, 100 - ht_o15), 2),
+        "ht_o25": round(ht_o25, 2), "ht_u25": round(max(0.0, 100 - ht_o25), 2),
         "kg": round(kg, 2), "kgy": round(max(0.0, 100 - kg), 2),
         "rev21": round(joint_model.get("rev21", combos_dict.get("2/1", 0.0)), 3) if joint_model else round(combos_dict.get("2/1", 0.0), 3),
         "rev12": round(joint_model.get("rev12", combos_dict.get("1/2", 0.0)), 3) if joint_model else round(combos_dict.get("1/2", 0.0), 3),
@@ -3889,7 +3893,9 @@ POISSON MODEL:
   MS Olasılık: 1=%{stats['p1']} X=%{stats['px']} 2=%{stats['p2']}
   İY Olasılık: 1=%{stats['iy1']} X=%{stats['iyx']} 2=%{stats['iy2']}
   Model Dönüş: 2/1=%{stats['rev21']}% | 1/2=%{stats['rev12']}%
-  KG=%{stats['kg']}% | 2.5Üst=%{stats['u25']}% | 2.5Alt=%{stats['alt25']}% | 3.5Üst=%{stats['u35']}%
+  KG=%{stats['kg']}% | 2.5Üst=%{stats['u25']}% | 2.5Alt=%{stats['alt25']}% | 3.5Üst=%{stats['u35']}% | 4.5Üst=%{stats['u45']}% | 6+Gol=%{stats['u6']}%
+  GOL MARKETLERİ: 2.5 ÜST=%{stats['u25']} | 3.5 ÜST=%{stats['u35']} | 4.5 ÜST=%{stats['u45']} | 6+ GOL=%{stats['u6']}
+  Gol marketi önerisi yaparken olasılıkları karşılaştır; en yüksek olasılığa sahip marketi otomatik olarak değil, oran/değer ve maç verileriyle birlikte değerlendir.
   Top İY/MS Kombolar: {" ".join(f"{k}={round(v,1)}%" for k,v in stats['combos'][:6])}
 
 İY SKOR OLASILIKLARI (Poisson):
@@ -3914,7 +3920,8 @@ ANALİZ FORMATI — AYNEN BU YAPIDA YAZ
 İY Gol Ort: {h}={fv(hf,'ht_avg_gf',0)} | {a}={fv(af,'ht_avg_gf',0)}
 İY xG: {h}={h_htxg} | {a}={a_htxg}
 İY 0.5 Üst ihtimali: %[hesapla = 100 - iy_00 yuvarla]
-İY 1.5 Üst ihtimali: %[hesapla]
+İY 1.5 Üst ihtimali: %{stats['ht_o15']}
+İY 2.5 Üst ihtimali: %{stats['ht_o25']}
 İY 1-1 ihtimali: %{iy_11}
 KRİTİK SKOR ANALİZİ:
   → İY 2-1 (%{iy_21}): [bu skor çıkarsa ne anlama gelir, dönüş sinyali mi?]
@@ -4434,6 +4441,11 @@ def auto_best_bet(lp, h_name, a_name, h_score, a_score, hf=None, af=None, league
         v = lp.get("ht_o15", 0)
         if v >= 60 - dn:
             add("İY 1.5 Üst", v, f"İY 2+ gol %{v}", 7)
+
+    if is_ht and ht_rem >= 10:
+        v = lp.get("ht_o25", 0)
+        if v >= 55 - dn:
+            add("İY 2.5 Üst", v, f"İY 3+ gol %{v}", 7.5)
 
     v = lp.get("u25", 0)
     if v >= 65 + up and ms_rem <= 55:
@@ -5202,6 +5214,21 @@ def render_vs_ui(match, hf, af, h2h, hxg, axg, h_htxg, a_htxg,
       <div class="gb-label">4.5 ÜST</div>
       <div class="gb-val">%{stats['u45']}</div>
       <div class="gb-sub">5+ gol atılır</div>
+    </div>
+    <div class="gol-box {gol_cls(stats['u6'])}">
+      <div class="gb-label">6+ GOL</div>
+      <div class="gb-val">%{stats['u6']}</div>
+      <div class="gb-sub">6 veya daha fazla gol</div>
+    </div>
+    <div class="gol-box {gol_cls(stats['ht_o15'])}">
+      <div class="gb-label">İY 1.5 ÜST</div>
+      <div class="gb-val">%{stats['ht_o15']}</div>
+      <div class="gb-sub">İlk yarıda 2+ gol</div>
+    </div>
+    <div class="gol-box {gol_cls(stats['ht_o25'])}">
+      <div class="gb-label">İY 2.5 ÜST</div>
+      <div class="gb-val">%{stats['ht_o25']}</div>
+      <div class="gb-sub">İlk yarıda 3+ gol</div>
     </div>
   </div>
 </div>
