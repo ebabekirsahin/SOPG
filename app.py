@@ -590,6 +590,26 @@ HIGHLIGHTLY_BASE = "https://soccer.highlightly.net"
 HIGHLIGHTLY_RAPID_BASE = "https://football-highlights-api.p.rapidapi.com"
 API_NINJAS_BASE = "https://api.api-ninjas.com/v1"
 
+# Bu liste yalnızca istek durumu ve hata türlerini tutar; API anahtarları asla yazılmaz.
+_PROVIDER_DIAGNOSTICS = []
+
+def _record_provider_diagnostic(provider, status, detail=""):
+    try:
+        msg = str(detail or "").replace("\n", " ").strip()[:220]
+        _PROVIDER_DIAGNOSTICS.append({"provider": str(provider), "status": str(status), "detail": msg})
+        if len(_PROVIDER_DIAGNOSTICS) > 30:
+            del _PROVIDER_DIAGNOSTICS[:-30]
+    except Exception:
+        pass
+
+def _provider_diagnostic_text():
+    if not _PROVIDER_DIAGNOSTICS:
+        return "Sağlayıcılar yanıt vermedi veya bu tarih için kayıt bulamadı."
+    return "\n".join(
+        f"• {x['provider']}: {x['status']}" + (f" — {x['detail']}" if x.get("detail") else "")
+        for x in _PROVIDER_DIAGNOSTICS[-12:]
+    )
+
 # API Ninjas dokümantasyonunda listelenen futbol yarışmaları.
 # tier: 0 = ana lig/ana turnuva, 1 = ikinci seviye lig, 2 = diğer ligler,
 # 3 = kupa/uluslararası turnuva, 4 = kadın futbolu.
@@ -679,19 +699,26 @@ def _provider_headers(provider="highlightly"):
 
 
 def _hl_request(path, params=None, timeout=20):
-    """Highlightly direct → RapidAPI mirror (only with a separately supplied RapidAPI key)."""
+    """Highlightly direct API → optional RapidAPI mirror; records safe diagnostics."""
     attempts = []
     if HIGHLIGHTLY_KEY:
-        attempts.append((HIGHLIGHTLY_BASE, _provider_headers("highlightly")))
+        attempts.append(("Highlightly", HIGHLIGHTLY_BASE, _provider_headers("highlightly")))
     if RAPIDAPI_KEY:
-        attempts.append((HIGHLIGHTLY_RAPID_BASE, _provider_headers("rapidapi")))
+        attempts.append(("Highlightly/RapidAPI", HIGHLIGHTLY_RAPID_BASE, _provider_headers("rapidapi")))
     first_empty_payload = {}
-    for base, headers in attempts:
+    if not attempts:
+        _record_provider_diagnostic("Highlightly", "anahtar bulunamadı")
+        return {}
+    for provider_name, base, headers in attempts:
         try:
             response = requests.get(f"{base}/{path.lstrip('/')}",
                                     params=params or {}, headers=headers, timeout=timeout)
             if response.status_code == 200:
-                payload = response.json()
+                try:
+                    payload = response.json()
+                except Exception:
+                    _record_provider_diagnostic(provider_name, "HTTP 200", "JSON yanıtı okunamadı")
+                    continue
                 has_rows = False
                 if isinstance(payload, list):
                     has_rows = bool(payload)
@@ -699,11 +726,22 @@ def _hl_request(path, params=None, timeout=20):
                     has_rows = any(isinstance(payload.get(k), list) and payload.get(k)
                                    for k in ("data", "matches", "groups", "results", "response"))
                 if has_rows:
+                    _record_provider_diagnostic(provider_name, "başarılı", f"{path}: kayıt bulundu")
                     return payload
                 if not first_empty_payload:
                     first_empty_payload = payload if isinstance(payload, dict) else {}
-        except Exception:
-            continue
+                plan = payload.get("plan", {}) if isinstance(payload, dict) else {}
+                plan_msg = plan.get("message", "") if isinstance(plan, dict) else ""
+                _record_provider_diagnostic(provider_name, "HTTP 200 / boş sonuç", plan_msg or path)
+            else:
+                body = (response.text or "").replace("\n", " ")[:160]
+                _record_provider_diagnostic(provider_name, f"HTTP {response.status_code}", body)
+        except requests.exceptions.Timeout:
+            _record_provider_diagnostic(provider_name, "zaman aşımı")
+        except requests.exceptions.RequestException as exc:
+            _record_provider_diagnostic(provider_name, type(exc).__name__)
+        except Exception as exc:
+            _record_provider_diagnostic(provider_name, type(exc).__name__)
     return first_empty_payload
 
 
@@ -756,7 +794,9 @@ def _hl_normalize_match(m):
     h_score = int(nums[0]) if len(nums) > 0 else None
     a_score = int(nums[1]) if len(nums) > 1 else None
     league_obj = m.get("league") or {}
-    country_obj = league_obj.get("country") if isinstance(league_obj, dict) else None
+    # Highlightly matches şemasında ülke alanı maçın kök seviyesindedir;
+    # lig listesi yanıtlarında farklı biçim gelebileceği için ikisini de destekle.
+    country_obj = m.get("country") or (league_obj.get("country") if isinstance(league_obj, dict) else None)
     hl_country = (country_obj.get("name", "") if isinstance(country_obj, dict)
                   else str(country_obj or ""))
     return {
@@ -777,8 +817,10 @@ def _hl_normalize_match(m):
 
 
 @st.cache_data(ttl=90, show_spinner=False)
-def highlightly_fixtures(_key, date_str, league_id=None, _rapid_key=""):
-    """Belirli lig veya tüm ligler için günün maçlarını sayfalayarak çeker."""
+def highlightly_fixtures(_key, date_str, league_id=None, _rapid_key="", league_name=None, country_name=None):
+    """Belirli lig veya tüm ligler için günün maçlarını sayfalayarak çeker.
+    Lig ID'si bulunamazsa Highlightly'nin desteklediği leagueName/countryName filtrelerine düşer.
+    """
     all_rows = []
     page_size = 100
     offsets = range(0, 500, page_size) if not league_id else (0,)
@@ -792,6 +834,10 @@ def highlightly_fixtures(_key, date_str, league_id=None, _rapid_key=""):
         }
         if league_id:
             params["leagueId"] = int(league_id)
+        elif league_name:
+            params["leagueName"] = str(league_name)
+            if country_name:
+                params["countryName"] = str(country_name)
         payload = _hl_request("matches", params, timeout=25)
         page_rows = [x for x in _hl_list(payload) if isinstance(x, dict)]
         if not page_rows:
@@ -865,18 +911,45 @@ def ninjas_fixtures(_key, league_code, date_str):
                          headers={"X-Api-Key": _key},
                          params={"league": league_code, "date": date_str}, timeout=20)
         if r.status_code != 200:
+            _record_provider_diagnostic("API Ninjas", f"HTTP {r.status_code}", (r.text or "")[:160])
             return []
-        return [_ninjas_normalize_match(x) for x in r.json() if isinstance(x, dict)]
-    except Exception:
+        payload = r.json()
+        if not isinstance(payload, list):
+            _record_provider_diagnostic("API Ninjas", "beklenmeyen yanıt", str(payload)[:160])
+            return []
+        rows = [_ninjas_normalize_match(x) for x in payload if isinstance(x, dict)]
+        _record_provider_diagnostic("API Ninjas", "başarılı" if rows else "HTTP 200 / boş sonuç", f"{league_code}: {len(rows)} maç")
+        return rows
+    except requests.exceptions.Timeout:
+        _record_provider_diagnostic("API Ninjas", "zaman aşımı")
+        return []
+    except requests.exceptions.RequestException as exc:
+        _record_provider_diagnostic("API Ninjas", type(exc).__name__)
+        return []
+    except Exception as exc:
+        _record_provider_diagnostic("API Ninjas", type(exc).__name__)
         return []
 
 
-def _ninjas_normalize_match(m):
+def _ninjas_normalize_match(m, league_code=None):
     status = str(m.get("status", "scheduled")).lower()
     status_map = {"scheduled": "SCHEDULED", "in_progress": "IN_PLAY", "final": "FINISHED",
                   "postponed": "POSTPONED", "canceled": "CANCELLED", "suspended": "SUSPENDED"}
     ps = m.get("period_scores") or {}
     psh, psa = ps.get("home") or [], ps.get("away") or []
+    league_value = m.get("league") or {}
+    if isinstance(league_value, dict):
+        league_name = league_value.get("name") or league_value.get("league_name") or ""
+        league_country = league_value.get("country") or ""
+        if isinstance(league_country, dict):
+            league_country = league_country.get("name") or ""
+    else:
+        league_name = str(league_value or "")
+        league_country = ""
+    if league_code in _NINJAS_COMPETITIONS:
+        fallback_name, fallback_country, _fallback_tier = _NINJAS_COMPETITIONS[league_code]
+        league_name = league_name or fallback_name
+        league_country = league_country or fallback_country
     return {
         "id": m.get("game_id"), "utcDate": m.get("start_time") or m.get("date", ""),
         "status": status_map.get(status, "SCHEDULED"),
@@ -887,6 +960,7 @@ def _ninjas_normalize_match(m):
         "score": {"fullTime": {"home": m.get("home_score"), "away": m.get("away_score")},
                   "halfTime": {"home": psh[0] if psh else None, "away": psa[0] if psa else None}},
         "goals": [], "_source": "api_ninjas", "_ninjas_league": m.get("league"),
+        "_league_name": league_name, "_league_country": league_country,
     }
 
 
@@ -990,6 +1064,27 @@ _CURATED_LEAGUE_SPECS = [
 ]
 
 
+_CURATED_NINJAS_CODES = {
+    "tr_superlig": "superlig", "eng_premier": "epl", "uefa_cl": "ucl",
+    "fr_ligue1": "ligue1", "es_laliga": "laliga", "it_seriea": "seriea",
+    "de_bundesliga": "bundesliga", "nl_eredivisie": "eredivisie",
+    "be_proleague": "belgianproleague", "sco_premiership": "scottishpremiership",
+    "at_bundesliga": "austrianbundesliga", "dk_superliga": "danishsuperliga",
+    "no_eliteserien": "eliteserien", "gr_superleague": "greeksuperleague",
+    "ru_premier": "rpl", "au_aleague": "aleague", "jp_j1": "j1league",
+    "cn_superleague": "csl", "eng_championship": "championship",
+    "eng_leagueone": "leagueone", "eng_leaguetwo": "leaguetwo",
+    "es_laliga2": "laliga2", "it_serieb": "serieb", "fr_ligue2": "ligue2",
+    "de_bundesliga2": "bundesliga2",
+}
+
+_CURATED_FD_CODES = {
+    "eng_premier": "PL", "uefa_cl": "CL", "fr_ligue1": "FL1",
+    "es_laliga": "PD", "it_seriea": "SA", "de_bundesliga": "BL1",
+    "nl_eredivisie": "DED", "be_proleague": "BSA",
+}
+
+
 def _curated_spec_for_league(name, country=""):
     n = _league_search_key(name)
     c = _league_search_key(country)
@@ -1033,12 +1128,12 @@ def _build_curated_league_index(merged):
                 if not item.get("all_seasons") and candidate.get("all_seasons"):
                     item["all_seasons"] = candidate["all_seasons"]
         else:
-            # Entry stays selectable; when data provider has no league ID, fixture search
-            # falls back to the exact league/country name through Sofascore.
+            # Entry stays selectable; when a provider ID is unavailable, fixture search
+            # resolves the league by exact league/country name across the active providers.
             item = {
                 "league_id": -3000000 - order, "af_id": None,
                 "highlightly_id": None, "ninjas_code": None, "fd_code": None,
-                "provider": "sofascore", "logo": None, "country_code": "",
+                "provider": "auto", "logo": None, "country_code": "",
                 "country_flag": None, "data_quality": 0.0,
                 "current_season": date.today().year,
                 "all_seasons": [date.today().year], "type": "Cup" if spec["key"] == "uefa_cl" else "League",
@@ -1337,55 +1432,125 @@ def af_normalize_fixture(fx):
     }
 
 
-@st.cache_data(ttl=120, show_spinner=False)
 def af_fixtures_by_date(af_key, date_str, league_id=None, season=None):
+    """API-Football fixture sorgusu; yerel tarih ve güvenli hata teşhisi ile."""
     if not af_key:
+        _record_provider_diagnostic("API-Football", "anahtar bulunamadı")
         return []
-    params = {"date": date_str}
-    if league_id: params["league"] = league_id
-    if season:    params["season"] = season
+    params = {"date": date_str, "timezone": "Europe/Istanbul"}
+    if league_id: params["league"] = int(league_id)
+    if season: params["season"] = int(season)
     try:
         r = requests.get(f"{AF_BASE}/fixtures", headers={"x-apisports-key": af_key},
-                          params=params, timeout=25)
-        if r.status_code == 429 or r.status_code == 499:
-            st.warning("⚠️ API-Football günlük istek limiti dolmuş olabilir (ücretsiz plan: 100/gün) — "
-                       "fixtures çekilemedi.")
-            return []
-        if r.status_code == 401:
-            st.warning("⚠️ API-Football key geçersiz.")
-            return []
+                         params=params, timeout=25)
         if r.status_code != 200:
+            _record_provider_diagnostic("API-Football", f"HTTP {r.status_code}", (r.text or "")[:160])
             return []
-        return r.json().get("response", [])
-    except Exception:
+        payload = r.json()
+        errors = payload.get("errors") if isinstance(payload, dict) else None
+        if errors:
+            _record_provider_diagnostic("API-Football", "API hatası", str(errors)[:200])
+        rows = payload.get("response", []) if isinstance(payload, dict) else []
+        _record_provider_diagnostic("API-Football", "başarılı" if rows else "HTTP 200 / boş sonuç",
+                                    f"league={league_id or 'all'}, season={season or 'auto'}, maç={len(rows)}")
+        return rows if isinstance(rows, list) else []
+    except requests.exceptions.Timeout:
+        _record_provider_diagnostic("API-Football", "zaman aşımı")
+        return []
+    except requests.exceptions.RequestException as exc:
+        _record_provider_diagnostic("API-Football", type(exc).__name__)
+        return []
+    except Exception as exc:
+        _record_provider_diagnostic("API-Football", type(exc).__name__)
         return []
 
 
-@st.cache_data(ttl=120, show_spinner=False)
 def af_fixtures_by_range(af_key, league_id, date_from, date_to):
-    """
-    Madde 26 düzeltme: 'date' parametresi + zorunlu 'season' bazı liglerde
-    (kış/yaz sezon sınırı Türkiye/Norveç/Danimarka/Finlandiya gibi
-    ülkelerde AF'in iç sezon numarasıyla tam örtüşmeyebiliyor) sessizce
-    boş dönüyor. 'from'/'to' aralığı + SEZON BELİRTMEDEN sorgu, AF'in
-    sezonu tarihe göre kendi çözmesine izin verir — çok daha toleranslı.
-    Tek günlük aralık (date_from == date_to) olsa bile bu farklı bir
-    AF iç sorgu yoluna girer ve genelde daha güvenilir sonuç verir.
-    """
+    """API-Football from/to sorgusu; sezon parametresi zorlanmaz."""
     if not af_key or not league_id:
         return []
     try:
         r = requests.get(f"{AF_BASE}/fixtures", headers={"x-apisports-key": af_key},
-                          params={"league": league_id, "from": date_from, "to": date_to},
-                          timeout=25)
-        if r.status_code == 429 or r.status_code == 499:
-            st.warning("⚠️ API-Football günlük istek limiti dolmuş olabilir.")
-            return []
+                         params={"league": int(league_id), "from": date_from, "to": date_to,
+                                 "timezone": "Europe/Istanbul"}, timeout=25)
         if r.status_code != 200:
+            _record_provider_diagnostic("API-Football tarih aralığı", f"HTTP {r.status_code}", (r.text or "")[:160])
             return []
-        return r.json().get("response", [])
-    except Exception:
+        payload = r.json()
+        errors = payload.get("errors") if isinstance(payload, dict) else None
+        if errors:
+            _record_provider_diagnostic("API-Football tarih aralığı", "API hatası", str(errors)[:200])
+        rows = payload.get("response", []) if isinstance(payload, dict) else []
+        _record_provider_diagnostic("API-Football tarih aralığı", "başarılı" if rows else "boş sonuç",
+                                    f"league={league_id}, maç={len(rows)}")
+        return rows if isinstance(rows, list) else []
+    except requests.exceptions.Timeout:
+        _record_provider_diagnostic("API-Football tarih aralığı", "zaman aşımı")
         return []
+    except requests.exceptions.RequestException as exc:
+        _record_provider_diagnostic("API-Football tarih aralığı", type(exc).__name__)
+        return []
+    except Exception as exc:
+        _record_provider_diagnostic("API-Football tarih aralığı", type(exc).__name__)
+        return []
+
+
+def af_lookup_league(af_key, league_name, country_name, target_date):
+    """Lig kataloğu eksikse API-Football /leagues?search=... ile ID'yi bul."""
+    if not af_key or not league_name:
+        return None, None
+    try:
+        params = {"search": str(league_name)}
+        if country_name:
+            params["country"] = str(country_name)
+        response = requests.get(f"{AF_BASE}/leagues", headers={"x-apisports-key": af_key},
+                                params=params, timeout=20)
+        if response.status_code != 200:
+            _record_provider_diagnostic("API-Football lig arama", f"HTTP {response.status_code}", (response.text or "")[:150])
+            return None, None
+        payload = response.json()
+        errors = payload.get("errors") if isinstance(payload, dict) else None
+        if errors:
+            _record_provider_diagnostic("API-Football lig arama", "API hatası", str(errors)[:180])
+        candidates = payload.get("response", []) if isinstance(payload, dict) else []
+        wanted_name = _league_search_key(league_name)
+        wanted_names = {wanted_name}
+        curated_spec = _curated_spec_for_league(league_name, country_name or "")
+        if curated_spec:
+            wanted_names.update(_league_search_key(x) for x in curated_spec.get("aliases", []))
+            wanted_names.add(_league_search_key(curated_spec.get("name", "")))
+        wanted_country = _league_search_key(country_name)
+        date_year = int(str(target_date)[:4])
+        matched = []
+        for row in candidates:
+            league = row.get("league") or {}
+            country = row.get("country") or {}
+            actual_name = _league_search_key(league.get("name"))
+            actual_country = _league_search_key(country.get("name"))
+            if actual_name not in wanted_names:
+                continue
+            if wanted_country and actual_country != wanted_country:
+                continue
+            seasons = row.get("seasons") or []
+            years = [x.get("year") for x in seasons if isinstance(x, dict) and x.get("year")]
+            preferred = date_year if date_year in years else (date_year - 1 if date_year - 1 in years else None)
+            current = next((x.get("year") for x in seasons if isinstance(x, dict) and x.get("current")), None)
+            season = preferred or current or (max(years) if years else date_year)
+            matched.append((league.get("id"), season))
+        if matched:
+            _record_provider_diagnostic("API-Football lig arama", "lig ID bulundu", f"{league_name} / {country_name}")
+            return matched[0]
+        _record_provider_diagnostic("API-Football lig arama", "eşleşme yok", f"{league_name} / {country_name}")
+        return None, None
+    except requests.exceptions.Timeout:
+        _record_provider_diagnostic("API-Football lig arama", "zaman aşımı")
+        return None, None
+    except requests.exceptions.RequestException as exc:
+        _record_provider_diagnostic("API-Football lig arama", type(exc).__name__)
+        return None, None
+    except Exception as exc:
+        _record_provider_diagnostic("API-Football lig arama", type(exc).__name__)
+        return None, None
 
 
 @st.cache_data(ttl=1800, show_spinner=False)
@@ -1818,19 +1983,15 @@ def get_matches_for_selection(af_key, sel_all_leagues, sel_af_id, sel_season_yea
                                league_name=None, country_name=None,
                                highlightly_id=None, ninjas_code=None):
     """
-    Madde 26 + 36 — ANA KAYNAK API-Football, YEDEK football-data.org,
-    SON ÇARE Sofascore (key gerektirmez, dünya çapında kapsama).
-
-    NOT (Türkiye/Norveç/Danimarka/Finlandiya vb. "boş" görünme sebebi):
-    API-Football'un ÜCRETSİZ planı, büyük 8 lig dışındaki ülkeler için
-    genelde GÜNCEL sezona değil, sadece eski sezonlara erişim veriyor.
-    Bu yüzden AF'i 3 farklı sorgu şekliyle deniyoruz; hepsi boşsa
-    Sofascore'a (key gerektirmeyen, gerçekten evrensel kaynak) düşüyoruz.
-
-    Dönen: (matches_normalized, source_label, hint_or_None, extra_meta_dict)
+    Öncelik: API-Football → Highlightly → API Ninjas → football-data.org.
+    Sofascore 403/bot korumasına bağımlılık kaldırıldı. Lig ID'si eksik olsa bile
+    API-Football ve Highlightly lig adı/ülke ile sorgulanır.
     """
+    _PROVIDER_DIAGNOSTICS.clear()
+
+    # Tüm hedef ligler: global fikstürü al, ülke+lig adı üzerinden yalnızca
+    # küratörlü havuzu tut. Highlightly maç yanıtındaki country alanı kökten okunur.
     if sel_all_leagues:
-        # Tüm dünya ligleri değil: kullanıcının seçtiği kontrollü lig havuzu.
         hl_rows, af_rows = [], []
         if HIGHLIGHTLY_KEY or RAPIDAPI_KEY:
             try:
@@ -1839,133 +2000,150 @@ def get_matches_for_selection(af_key, sel_all_leagues, sel_af_id, sel_season_yea
                     _rapid_key=RAPIDAPI_KEY
                 )
                 hl_rows = [m for m in hl_rows if m.get("status") in ("SCHEDULED", "POSTPONED")]
-            except Exception:
-                hl_rows = []
+            except Exception as exc:
+                _record_provider_diagnostic("Highlightly tüm ligler", type(exc).__name__)
         if af_key:
-            try:
-                raw_all = af_fixtures_by_date(af_key, dt)
-                raw_all = [fx for fx in raw_all
-                           if (fx.get("fixture", {}) or {}).get("status", {}).get("short")
-                           in ("NS", "TBD", "PST")]
-                af_rows = [af_normalize_fixture(fx) for fx in raw_all]
-            except Exception:
-                af_rows = []
-        curated_rows = _merge_curated_fixture_rows(af_rows, hl_rows)
-        if curated_rows:
-            return curated_rows[:lim], "ÖNCELİKLİ LİGLER (API-Football + Highlightly)", None, {}
+            raw_all = af_fixtures_by_date(af_key, dt)
+            raw_all = [fx for fx in raw_all
+                       if (fx.get("fixture", {}) or {}).get("status", {}).get("short")
+                       in ("NS", "TBD", "PST")]
+            af_rows = [af_normalize_fixture(fx) for fx in raw_all]
+        # Tek bir analiz çalışmasında takım ID'lerini farklı sağlayıcılar arasında
+        # karıştırmamak için sonuçları birleştirme; dolu olan kaynağın tamamını seç.
+        af_curated = _merge_curated_fixture_rows(af_rows, [])
+        hl_curated = _merge_curated_fixture_rows([], hl_rows)
+        if af_curated or hl_curated:
+            if len(af_curated) >= len(hl_curated):
+                return af_curated[:lim], "ÖNCELİKLİ LİGLER (API-Football)", None, {}
+            return hl_curated[:lim], "ÖNCELİKLİ LİGLER (Highlightly)", None, {}
+        # API Ninjas global endpoint sağlamaz. Yalnızca kendi desteklediği ve
+        # seçili katalogda bulunan yarışmalar denenir; istek sayısı sınırlıdır.
+        ninjas_codes = []
+        for spec in _CURATED_LEAGUE_SPECS:
+            code = _CURATED_NINJAS_CODES.get(spec["key"])
+            if code and code not in ninjas_codes:
+                ninjas_codes.append(code)
+        ninja_rows = []
+        for code in ninjas_codes:
+            rows = ninjas_fixtures(API_NINJAS_KEY, code, dt) if API_NINJAS_KEY else []
+            ninja_rows.extend(rows)
+        ninja_curated = _merge_curated_fixture_rows(ninja_rows, [])
+        if ninja_curated:
+            return ninja_curated[:lim], "ÖNCELİKLİ LİGLER (API Ninjas)", None, {}
+        hint = "Seçili tarih için hedef liglerden maç alınamadı.\n" + _provider_diagnostic_text()
+        return [], "Kaynaklardan sonuç alınamadı", hint, {}
 
-    if af_key:
-        if sel_all_leagues:
-            raw = af_fixtures_by_date(af_key, dt)
-            raw = [fx for fx in raw
-                   if (fx.get("fixture", {}) or {}).get("status", {}).get("short")
-                   in ("NS", "TBD", "PST")]
-            af_only_curated = _merge_curated_fixture_rows(
-                [af_normalize_fixture(fx) for fx in raw], []
-            )
-            if af_only_curated:
-                return af_only_curated[:lim], "ÖNCELİKLİ LİGLER (API-Football)", None, {}
-        elif sel_af_id:
-            raw = af_fixtures_by_date(af_key, dt, league_id=sel_af_id, season=sel_season_year)
+    # Lig ID'si listelenememişse API-Football'dan tam ad + ülke ile çözümle.
+    resolved_af_id = sel_af_id
+    resolved_season = sel_season_year
+    if not resolved_af_id and af_key and league_name and country_name:
+        resolved_af_id, resolved_season = af_lookup_league(af_key, league_name, country_name, dt)
+
+    # 1) API-Football: sezonlu, sezonsuz ve tarih aralıklı sorgu.
+    if af_key and resolved_af_id:
+        seasons_to_try = []
+        for value in (resolved_season, int(str(dt)[:4]), int(str(dt)[:4]) - 1):
+            if value and value not in seasons_to_try:
+                seasons_to_try.append(value)
+        for season in seasons_to_try:
+            raw = af_fixtures_by_date(af_key, dt, league_id=resolved_af_id, season=season)
             raw = [fx for fx in raw
                    if (fx.get("fixture", {}) or {}).get("status", {}).get("short")
                    in ("NS", "TBD", "PST")]
             if raw:
                 return [af_normalize_fixture(fx) for fx in raw[:lim]], "API-Football", None, {}
+        raw = af_fixtures_by_date(af_key, dt, league_id=resolved_af_id)
+        raw = [fx for fx in raw
+               if (fx.get("fixture", {}) or {}).get("status", {}).get("short")
+               in ("NS", "TBD", "PST")]
+        if raw:
+            return [af_normalize_fixture(fx) for fx in raw[:lim]], "API-Football (sezonsuz)", None, {}
+        raw = af_fixtures_by_range(af_key, resolved_af_id, dt, dt)
+        raw = [fx for fx in raw
+               if (fx.get("fixture", {}) or {}).get("status", {}).get("short")
+               in ("NS", "TBD", "PST")]
+        if raw:
+            return [af_normalize_fixture(fx) for fx in raw[:lim]], "API-Football (tarih aralığı)", None, {}
+    elif af_key:
+        _record_provider_diagnostic("API-Football", "lig ID çözümlenemedi", f"{league_name} / {country_name}")
 
-            raw2 = af_fixtures_by_date(af_key, dt, league_id=sel_af_id)
-            raw2 = [fx for fx in raw2
-                    if (fx.get("fixture", {}) or {}).get("status", {}).get("short")
-                    in ("NS", "TBD", "PST")]
-            if raw2:
-                return [af_normalize_fixture(fx) for fx in raw2[:lim]], "API-Football (sezonsuz sorgu)", None, {}
-
-            raw3 = af_fixtures_by_range(af_key, sel_af_id, dt, dt)
-            raw3 = [fx for fx in raw3
-                    if (fx.get("fixture", {}) or {}).get("status", {}).get("short")
-                    in ("NS", "TBD", "PST")]
-            if raw3:
-                return [af_normalize_fixture(fx) for fx in raw3[:lim]], "API-Football (tarih aralığı sorgusu)", None, {}
-
-    # API-Football sonuç vermediyse, aynı lig kimliğini Highlightly'de dene.
-    if (HIGHLIGHTLY_KEY or RAPIDAPI_KEY) and (sel_all_leagues or highlightly_id):
-        try:
-            hl_rows = highlightly_fixtures(HIGHLIGHTLY_KEY or RAPIDAPI_KEY, dt,
-                                             league_id=highlightly_id,
-                                             _rapid_key=RAPIDAPI_KEY)
-            if sel_all_leagues:
+    # 2) Highlightly: ID varsa önce ID, yoksa isim + ülke; ID sorgusu boşsa isimle bir kez daha dene.
+    if HIGHLIGHTLY_KEY or RAPIDAPI_KEY:
+        hl_attempts = []
+        if highlightly_id:
+            hl_attempts.append((highlightly_id, None, None))
+        if league_name:
+            spec_for_hl = _curated_spec_for_league(league_name, country_name or "")
+            name_terms = [league_name]
+            if spec_for_hl:
+                name_terms.extend([spec_for_hl.get("name", "")] + list(spec_for_hl.get("aliases", [])))
+            seen_names = set()
+            for term in name_terms:
+                term = str(term or "").strip()
+                if term and _league_search_key(term) not in seen_names:
+                    seen_names.add(_league_search_key(term))
+                    hl_attempts.append((None, term, country_name))
+        seen = set()
+        for hl_id, hl_name, hl_country in hl_attempts:
+            signature = (hl_id, hl_name, hl_country)
+            if signature in seen:
+                continue
+            seen.add(signature)
+            try:
+                hl_rows = highlightly_fixtures(
+                    HIGHLIGHTLY_KEY or RAPIDAPI_KEY, dt, league_id=hl_id,
+                    _rapid_key=RAPIDAPI_KEY, league_name=hl_name, country_name=hl_country
+                )
+                if hl_id:
+                    hl_rows = [m for m in hl_rows if str(m.get("_hl_league_id")) == str(hl_id)]
+                elif hl_name:
+                    requested = _league_search_key(hl_name)
+                    wanted_country = _league_search_key(hl_country)
+                    hl_rows = [m for m in hl_rows
+                               if _league_search_key(m.get("_hl_league_name")) == requested
+                               and (not wanted_country or _league_search_key(m.get("_hl_country")) == wanted_country)]
                 hl_rows = [m for m in hl_rows if m.get("status") in ("SCHEDULED", "POSTPONED")]
-                hl_rows = _merge_curated_fixture_rows([], hl_rows)
-            else:
-                hl_rows = [m for m in hl_rows if m.get("_hl_league_id") == highlightly_id]
-            if hl_rows:
-                return hl_rows[:lim], ("ÖNCELİKLİ LİGLER (Highlightly)" if sel_all_leagues else "Highlightly"), None, {}
-        except Exception:
-            pass
+                if hl_rows:
+                    return hl_rows[:lim], "Highlightly", None, {}
+            except Exception as exc:
+                _record_provider_diagnostic("Highlightly fikstür", type(exc).__name__)
 
-    # API Ninjas katalogunda bulunan ligler için maç günü fikstürü.
-    if API_NINJAS_KEY and ninjas_code:
-        ninja_rows = ninjas_fixtures(API_NINJAS_KEY, ninjas_code, dt)
+    # 3) API Ninjas: lig kodu, tarih parametresiyle resmi endpoint'e gönderilir.
+    resolved_ninjas_code = ninjas_code
+    if not resolved_ninjas_code and league_name and country_name:
+        spec = _curated_spec_for_league(league_name, country_name)
+        if spec:
+            resolved_ninjas_code = _CURATED_NINJAS_CODES.get(spec["key"])
+    if API_NINJAS_KEY and resolved_ninjas_code:
+        ninja_rows = ninjas_fixtures(API_NINJAS_KEY, resolved_ninjas_code, dt)
+        ninja_rows = [m for m in ninja_rows if m.get("status") in ("SCHEDULED", "POSTPONED")]
         if ninja_rows:
             return ninja_rows[:lim], "API Ninjas", None, {}
 
-    # Sofascore son çare (key gerektirmez).
-    _sofa_name_matched_but_no_upcoming = False
-    if league_name:
-        sofa_events_all = sofascore_find_league_events(dt, league_name, country_name)
-        sofa_events = [e for e in sofa_events_all
-                       if (e.get("status", {}) or {}).get("type") == "notstarted"]
-        if sofa_events:
-            norm = [sofascore_normalize_event(e) for e in sofa_events[:lim]]
-            meta = {
-                "sofa_tournament_id": norm[0].get("_sofa_tournament_id"),
-                "sofa_season_id": norm[0].get("_sofa_season_id"),
-            }
-            return norm, "Sofascore", None, meta
-        if sofa_events_all:
-            # İsim eşleşti ama o tarihte "henüz başlamamış" statüsünde maç yok
-            # (belki o gün ara var, belki bulunanlar zaten bitmiş/canlı).
-            _sofa_name_matched_but_no_upcoming = True
+    # 4) football-data.org sadece bilinen yarışma kodu varsa son yedek.
+    resolved_fd_code = sel_code
+    if not resolved_fd_code and league_name and country_name:
+        spec = _curated_spec_for_league(league_name, country_name)
+        if spec:
+            resolved_fd_code = _CURATED_FD_CODES.get(spec["key"])
+    if resolved_fd_code:
+        try:
+            fd_rows = api_matches(resolved_fd_code, dt, lim)
+            if fd_rows:
+                _record_provider_diagnostic("football-data.org", "başarılı", f"{len(fd_rows)} maç")
+                return fd_rows[:lim], "football-data.org", None, {}
+            _record_provider_diagnostic("football-data.org", "boş sonuç", resolved_fd_code)
+        except Exception as exc:
+            _record_provider_diagnostic("football-data.org", type(exc).__name__)
 
-    if sel_code:
-        return api_matches(sel_code, dt, lim), "football-data.org (yedek)", None, {}
-
-    if af_key and sel_af_id and not sel_code:
-        if _sofa_name_matched_but_no_upcoming:
-            _hint = (
-                "Sofascore'da '{lg}' adıyla eşleşen turnuva bulundu ama o tarihte "
-                "'henüz başlamamış' statüsünde maç yok (belki lig arası, belki "
-                "bulunan maçlar zaten bitmiş/canlı). API-Football da 3 sorguda "
-                "boş döndü. Tarihi kontrol et — seçtiğin günde gerçekten fikstür "
-                "var mı?"
-            ).format(lg=league_name)
-        else:
-            _debug_names = sofascore_debug_tournament_names(dt, limit=25)
-            if _debug_names:
-                _names_txt = " | ".join(_debug_names[:15])
-                _hint = (
-                    f"Sofascore o tarih için veri döndürdü ama içinde '{league_name}' "
-                    f"adıyla eşleşen bir turnuva YOK. Sofascore'un o gün bulduğu "
-                    f"gerçek turnuva adları (ülke ile): {_names_txt}"
-                    f"{' ...' if len(_debug_names) > 15 else ''}\n\n"
-                    f"Eğer listede aradığın ligin FARKLI bir isimle (örn. sponsor "
-                    f"adıyla) göründüğünü fark edersen, bunu bana söyle — eşleştirme "
-                    f"listesine ekleyeyim."
-                )
-            else:
-                _hint = (
-                    "Sofascore o tarih için HİÇ event döndürmedi (ağ hatası, "
-                    "rate limit veya o tarihte gerçekten dünya genelinde kayıtlı "
-                    "maç yok gibi görünüyor — son ihtimal pek olası değil). "
-                    "API-Football da 3 sorguda boş döndü. En olası sebep: "
-                    "API-Football'un ÜCRETSİZ planı bu ülke için GÜNCEL sezona "
-                    "erişim vermiyor olabilir (büyük 8 lig dışındaki ülkelerde "
-                    "ücretsiz plan sadece 2021-2023 sezonlarını destekliyor). "
-                    "Doğrulamak için sidebar'dan Sezon'u 2023'e çekip tekrar dene."
-                )
-        return [], "API-Football + Sofascore (boş)", _hint, {}
-
-    return [], "Kaynak yok", None, {}
+    hint = (
+        f"{dt} tarihinde {league_name or 'seçilen lig'} için maç bulunamadı veya veri kaynaklarından veri alınamadı. "
+        "Sofascore 403 hatası artık zorunlu kaynak değil; diğer kaynaklar bağımsız deneniyor.\n\n"
+        + _provider_diagnostic_text()
+        + "\n\nNot: API-Football ve Highlightly tarih sorgularında Europe/Istanbul kullanılır. "
+        "Sağlayıcının paketinde ilgili lig/tarih kapsamı yoksa sonuç boş dönebilir."
+    )
+    return [], "Kaynaklardan sonuç alınamadı", hint, {}
 
 
 def get_team_matches_dispatch(af_key, team_id, n, source):
@@ -2231,7 +2409,7 @@ with st.sidebar:
         if sel_highlightly_id: _active_sources.append("Highlightly")
         if sel_ninjas_code: _active_sources.append("API Ninjas")
         if sel_code: _active_sources.append("football-data.org")
-        st.caption("✅ Erişilebilir kaynaklar: " + (" → ".join(_active_sources) if _active_sources else "Sofascore yedeği"))
+        st.caption("✅ Erişilebilir kaynaklar: " + (" → ".join(_active_sources) if _active_sources else "Lig adıyla otomatik kaynak araması"))
     elif sel_all_leagues:
         sel_season_year = None
         sel_code = None
@@ -7154,7 +7332,7 @@ st.divider()
 # MAÇLARI ÇEK
 # ══════════════════════════════════════════════════════════════════
 if fetch_btn:
-    with st.spinner("📡 Maçlar çekiliyor (Tüm ligler: Highlightly global fikstür → API-Football → diğer yedekler)..."):
+    with st.spinner("📡 Maçlar çekiliyor (API-Football → Highlightly → API Ninjas → football-data.org)..."):
         matches, _match_source, _match_hint, _sofa_meta = get_matches_for_selection(
             AF_KEY_DEFAULT, sel_all_leagues, sel_af_id, sel_season_year,
             sel_code, sel_date.strftime("%Y-%m-%d"), max_match, league_index,
@@ -7164,7 +7342,7 @@ if fetch_btn:
         )
     if "Highlightly" in _match_source and "API-Football" not in _match_source:
         _source = "highlightly"
-    elif _match_source.startswith("API Ninjas"):
+    elif "API Ninjas" in _match_source:
         _source = "api_ninjas"
     elif "API-Football" in _match_source:
         _source = "af"
@@ -7176,10 +7354,10 @@ if fetch_btn:
         _source = "none"
     st.session_state["match_source"] = _match_source
     if not matches:
-        st.error(f"**{sel_date:%d.%m.%Y} · {sel_label or 'TÜM LİGLER'}** için "
-                 f"planlanmış maç bulunamadı. (Denenen kaynak: {_match_source})")
+        st.error(f"**{sel_date:%d.%m.%Y} · {sel_label or 'TÜM LİGLER'}** için maç verisi alınamadı. (Denenen kaynak: {_match_source})")
         if _match_hint:
             st.warning(_match_hint)
+        st.info("Bu mesaj tek başına o gün maç olmadığı anlamına gelmez. Sağlayıcı hata/plan bilgilerini yukarıdaki tanı bölümünden kontrol et.")
         st.stop()
     st.session_state.matches=matches
     st.session_state.mdata={}
