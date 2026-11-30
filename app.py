@@ -65,7 +65,20 @@ _SECRET_STATUS = {}
 
 # API anahtarları kaynak koduna gömülmez. Streamlit Cloud → Manage app → Settings → Secrets
 # veya ortam değişkenleri üzerinden eklenmelidir. Sohbette/kodda açığa çıkan anahtarları yenileyin.
-_EMBEDDED_KEY_FALLBACKS = {}
+_EMBEDDED_KEY_FALLBACKS = {
+    # Not: Bu anahtarlar kaynak kodunda açıkça görünür. Depoyu/paylaşımı özel tutun.
+    # API-Football hesabı askıya alınmışsa bu anahtar otomatik olarak atlanır.
+    "AF_KEY": "b30caea6f2a4c305ff317308de0b917d",
+    "FD_KEY": "5cc88bf0dbac4fb699482886eb4c2270",
+    # Kullanıcının sağladığı org_ değeri Groq API anahtarı değil, organizasyon kimliğidir.
+    # Kod bu değeri güvenli biçimde algılar ve Groq çağrılarında kullanmaz.
+    "GROQ_KEY": "org_01m8ph35nnexcvq7h6g9bqtwae",
+    "ODDS_API_KEY": "de214473cadeb7c7589026555786d8d9",
+    "API_NINJAS_KEY": "eUYzQmwZn50DuC1bkOAOWcca4dTJrAciSvLKBgi8",
+    "HIGHLIGHTLY_KEY": "a315cfc1-a927-4e2d-ab92-599d718813bb",
+    # Ayrı bir RapidAPI anahtarı verilmediği için boş bırakıldı.
+    "RAPIDAPI_KEY": "",
+}
 
 
 def _is_placeholder_secret(value):
@@ -168,7 +181,13 @@ API_NINJAS_KEY = _get_secret("API_NINJAS_KEY", "API_NINJAS_KEY")
 HIGHLIGHTLY_KEY = _get_secret("HIGHLIGHTLY_KEY", "HIGHLIGHTLY_API_KEY")
 RAPIDAPI_KEY = _get_secret("RAPIDAPI_KEY", "RAPIDAPI_KEY")
 
-_REQUIRED_MISSING = [n for n, v in {"FD_KEY": FD_KEY, "GROQ_KEY": GROQ_KEY}.items() if not v]
+# `org_...` bir organizasyon kimliği biçimidir; Groq API isteğinde Bearer token olarak kullanılamaz.
+_GROQ_KEY_IS_ORG_ID = bool(GROQ_KEY and GROQ_KEY.strip().startswith("org_"))
+if _GROQ_KEY_IS_ORG_ID:
+    GROQ_KEY = ""
+    _SECRET_STATUS["GROQ_KEY"] = "org_ biçimindeki değer organizasyon kimliği; geçerli Groq API anahtarı değil"
+
+_REQUIRED_MISSING = []  # FD_KEY ve GROQ_KEY opsiyoneldir; ana uygulama bunlar olmadan da açılır.
 
 # ══════════════════════════════════════════════════════════════════
 # CSS
@@ -544,7 +563,7 @@ color:#06090f!important;font-weight:700!important;border:none!important;border-r
 st.markdown("""
 <div class="hero">
   <h1>⚽ Bet<span>Analyst</span> Pro</h1>
-  <p>football-data.org · Groq Llama 3.3 70B · Profesyonel VS Analiz</p>
+  <p>etkin API kaynakları Llama 3.3 70B · Profesyonel VS Analiz</p>
 </div>
 """, unsafe_allow_html=True)
 
@@ -2315,49 +2334,38 @@ def get_scorers_dispatch(af_key, source, sel_af_id, sel_season_year, sel_code, s
 # ══════════════════════════════════════════════════════════════════
 with st.sidebar:
     st.markdown("## ⚙️ Filtreler")
-    if _REQUIRED_MISSING:
-        st.error(f"Eksik zorunlu API anahtarı: {', '.join(_REQUIRED_MISSING)}")
-        st.markdown("**Anahtar yapılandırma kontrolü (anahtar değerleri gösterilmez):**")
-        for missing_name in _REQUIRED_MISSING:
-            st.markdown(f"- `{missing_name}`: {_SECRET_STATUS.get(missing_name, 'yüklenemedi')}")
-        if _SECRET_LOAD_ERROR:
-            st.warning(
-                "Streamlit Secrets okunamadı (" + _SECRET_LOAD_ERROR + "). "
-                "Secrets alanında Markdown kod çitleri (```) kullanma; her KEY = \"değer\" satırını "
-                "ayrı satıra koy ve TOML biçimini kontrol et."
-            )
-        st.markdown(
-            "**Streamlit Community Cloud düzeltmesi**\n\n"
-            "1. `share.streamlit.io` → uygulaman → **Manage app**\n"
-            "2. **Settings → Secrets** bölümünü aç.\n"
-            "3. Aşağıdaki örneği kullan; her değişkeni ayrı satıra yaz ve `YOUR_ROTATED_...` "
-            "yer tutucularını servislerden aldığın gerçek, yenilenmiş anahtarlarla değiştir.\n\n"
-            "```toml\n"
-            "FD_KEY = \"YOUR_ROTATED_FOOTBALL_DATA_KEY\"\n"
-            "AF_KEY = \"YOUR_ROTATED_API_FOOTBALL_KEY\"\n"
-            "GROQ_KEY = \"YOUR_ROTATED_GROQ_KEY\"\n"
-            "ODDS_API_KEY = \"YOUR_ROTATED_ODDS_API_KEY\"\n"
-            "```\n\n"
-            "`FD_KEY` ve `GROQ_KEY` zorunludur. `AF_KEY` ve `ODDS_API_KEY` isteğe bağlıdır. "
-            "`YOUR_ROTATED_...` değerlerini olduğu gibi kaydetme; gerçek ve yenilenmiş anahtarlarla değiştir. "
-            "Bu örnek yer tutucular gerçek anahtar değildir. "
-            "Yalnızca TOML satırlarını yapıştır; Markdown kod çitlerini (```) ekleme. "
-            "Her anahtar ayrı satırda olmalı. Anahtarları GitHub'a commit etme; **Save** sonrasında uygulamayı yeniden kontrol et."
-        )
-        st.stop()
-    else:
-        st.success("✅ Zorunlu key'ler yüklendi (football-data.org · Groq)")
+    # FD_KEY ve GROQ_KEY yardımcı kaynaklardır; yoklukları uygulamanın açılmasını engellemez.
+    st.success("✅ Uygulama başlatıldı — mevcut API kaynaklarıyla maç taraması kullanılabilir.")
+    _active_providers = [
+        name for name, enabled in [
+            ("API Ninjas", bool(API_NINJAS_KEY)),
+            ("Highlightly", bool(HIGHLIGHTLY_KEY)),
+            ("RapidAPI", bool(RAPIDAPI_KEY)),
+            ("API-Football", bool(AF_KEY_DEFAULT)),
+            ("football-data.org", bool(FD_KEY)),
+            ("The Odds API", bool(ODDS_API_KEY_DEFAULT)),
+            ("Groq AI", bool(GROQ_KEY)),
+        ] if enabled
+    ]
+    st.caption("Etkin anahtarlar: " + (" · ".join(_active_providers) if _active_providers else "Hiçbiri algılanmadı"))
+    if not FD_KEY:
+        st.info("football-data.org anahtarı (FD_KEY) tanımlı değil. Bu kaynak atlanır; diğer maç kaynakları çalışmaya devam eder.")
+    if not GROQ_KEY:
+        st.info("Groq anahtarı (GROQ_KEY) tanımlı değil. AI metin analizi devre dışıdır; istatistiksel/Poisson hesaplamaları çalışmaya devam eder.")
+    if _GROQ_KEY_IS_ORG_ID:
+        st.warning("GROQ_KEY alanına org_ ile başlayan organizasyon kimliği girilmiş. Bu bir Groq API anahtarı değildir; Groq AI özelliği kapalı tutuldu. Gerçek API anahtarını GROQ_KEY adıyla tanımlayabilirsin.")
+    if _SECRET_LOAD_ERROR:
+        st.warning("Streamlit Secrets okunamadı (" + _SECRET_LOAD_ERROR + "). Secrets TOML biçimini kontrol et.")
     st.caption("Ek futbol kaynakları: " + " · ".join(
         [x for x, ok in [("API Ninjas", bool(API_NINJAS_KEY)), ("Highlightly", bool(HIGHLIGHTLY_KEY)), ("RapidAPI", bool(RAPIDAPI_KEY))] if ok]
         or ["ek kaynak anahtarı algılanmadı"]
     ))
     if not RAPIDAPI_KEY:
-        st.caption("RapidAPI alternatif bağlantısı hazır; etkinleştirmek için RapidAPI hesabından alınan ayrı RAPIDAPI_KEY gerekir (Highlightly anahtarı yerine kullanılamaz).")
+        st.caption("RapidAPI alternatif bağlantısı hazır; etkinleştirmek için ayrıca RAPIDAPI_KEY gerekir.")
     if not AF_KEY_DEFAULT:
-        st.caption("⚠️ API-Football key yok — yedek oran kaynağı devre dışı")
+        st.caption("API-Football key yok — bu kaynak devre dışı. Hesap askıya alınmışsa sağlayıcıyla çözülmelidir.")
     if not ODDS_API_KEY_DEFAULT:
-        st.caption("⚠️ The Odds API key yok — gerçek bookmaker oranı çekilemez, "
-                    "sistem bunu 'ORAN BULUNAMADI' olarak işaretler (uydurmaz)")
+        st.caption("The Odds API key yok — gerçek bookmaker oranı çekilemez; sistem oran uydurmaz.")
 
     # ── MOD SEÇİMİ ──
     app_mode = st.radio(
@@ -2579,6 +2587,9 @@ border-radius:6px;padding:8px 10px;font-size:.73rem;color:#7a9ab8;line-height:1.
 BASE = "https://api.football-data.org/v4"
 
 def fd_get(path, params=None, _retries=3):
+    # football-data.org opsiyonel kaynaktır; anahtar yoksa hızlıca boş yanıt ver.
+    if not FD_KEY:
+        return {}
     headers = {"X-Auth-Token": FD_KEY}
     url     = f"{BASE}{path}"
     for attempt in range(_retries):
@@ -4676,36 +4687,37 @@ Cevap SADECE şu 3 satır:
 X: [oran]
 2: [oran]"""
 
-    try:
-        r = requests.post(
-            "https://api.groq.com/openai/v1/chat/completions",
-            headers={"Authorization": f"Bearer {GROQ_KEY}", "Content-Type": "application/json"},
-            json={"model": "llama-3.1-8b-instant",
-                  "messages": [{"role": "user", "content": mini_prompt}],
-                  "temperature": 0.05, "max_tokens": 40},
-            timeout=30
-        )
-        r.raise_for_status()
-        text = r.json()["choices"][0]["message"]["content"].strip()
-        import re
-        o1 = ox = o2 = None
-        for line in text.splitlines():
-            line = line.strip()
-            m1 = re.match(r'^1\s*:\s*([0-9]+\.?[0-9]*)$', line)
-            mx = re.match(r'^X\s*:\s*([0-9]+\.?[0-9]*)$', line)
-            m2 = re.match(r'^2\s*:\s*([0-9]+\.?[0-9]*)$', line)
-            if m1: o1 = round(float(m1.group(1)), 2)
-            if mx: ox = round(float(mx.group(1)), 2)
-            if m2: o2 = round(float(m2.group(1)), 2)
-        if o1 and ox and o2:
-            if 1.05 <= o1 <= 25 and 1.05 <= ox <= 25 and 1.05 <= o2 <= 25:
-                implied_sum = 1/o1 + 1/ox + 1/o2
-                if 1.02 <= implied_sum <= 1.20:
-                    return {"o1": o1, "ox": ox, "o2": o2,
-                            "o25_ov": None, "o25_un": None,
-                            "source": "groq-tahmin"}
-    except:
-        pass
+    if GROQ_KEY:
+        try:
+            r = requests.post(
+                "https://api.groq.com/openai/v1/chat/completions",
+                headers={"Authorization": f"Bearer {GROQ_KEY}", "Content-Type": "application/json"},
+                json={"model": "llama-3.1-8b-instant",
+                      "messages": [{"role": "user", "content": mini_prompt}],
+                      "temperature": 0.05, "max_tokens": 40},
+                timeout=30
+            )
+            r.raise_for_status()
+            text = r.json()["choices"][0]["message"]["content"].strip()
+            import re
+            o1 = ox = o2 = None
+            for line in text.splitlines():
+                line = line.strip()
+                m1 = re.match(r'^1\s*:\s*([0-9]+\.?[0-9]*)$', line)
+                mx = re.match(r'^X\s*:\s*([0-9]+\.?[0-9]*)$', line)
+                m2 = re.match(r'^2\s*:\s*([0-9]+\.?[0-9]*)$', line)
+                if m1: o1 = round(float(m1.group(1)), 2)
+                if mx: ox = round(float(mx.group(1)), 2)
+                if m2: o2 = round(float(m2.group(1)), 2)
+            if o1 and ox and o2:
+                if 1.05 <= o1 <= 25 and 1.05 <= ox <= 25 and 1.05 <= o2 <= 25:
+                    implied_sum = 1/o1 + 1/ox + 1/o2
+                    if 1.02 <= implied_sum <= 1.20:
+                        return {"o1": o1, "ox": ox, "o2": o2,
+                                "o25_ov": None, "o25_un": None,
+                                "source": "groq-tahmin"}
+        except:
+            pass
 
     try:
         p1 = max(5, stats["p1"]) / 100
@@ -5101,6 +5113,9 @@ SKOR ÖNERİSİ: İY [X-Y] + MS [X-Y] — [tutarlı gerekçe, skor dağılımıy
 
 def groq_call(prompt, retries=4):
     import json as _json
+    if not GROQ_KEY:
+        return ("⚠️ Groq AI analizi kullanılamıyor: GROQ_KEY yapılandırılmamış. "
+                "Maçın istatistiksel ve Poisson tabanlı tahminleri ayrı olarak kullanılabilir.")
     for attempt in range(retries):
         try:
             r = requests.post(
