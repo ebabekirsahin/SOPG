@@ -4,6 +4,7 @@ import requests
 import re
 import math
 import time
+import hashlib
 def _safe_minute(val, default=45):
     """Parse a match minute safely — handles ?, empty, None, 45+2, etc."""
     try:
@@ -62,18 +63,9 @@ import os
 _SECRET_LOAD_ERROR = None
 _SECRET_STATUS = {}
 
-# Fallback values copied from the user's supplied source file.
-# Streamlit Secrets and environment variables always take precedence.
-# Since these values were shared in chat/source code, rotate them in the provider dashboards.
-_EMBEDDED_KEY_FALLBACKS = {
-    "AF_KEY": "b30caea6f2a4c305ff317308de0b917d",
-    "FD_KEY": "5cc88bf0dbac4fb699482886eb4c2270",
-    "GROQ_KEY": "org_01m8ph35nnexcvq7h6g9bqtwae",
-    "ODDS_API_KEY": "de214473cadeb7c7589026555786d8d9",
-    "API_NINJAS_KEY": "eUYzQmwZn50DuC1bkOAOWcca4dTJrAciSvLKBgi8",
-    "HIGHLIGHTLY_KEY": "a315cfc1-a927-4e2d-ab92-599d718813bb",
-    # RapidAPI hesabı anahtarı ayrıca verilmedi. Streamlit Secrets / env ile eklenebilir.
-}
+# API anahtarları kaynak koduna gömülmez. Streamlit Cloud → Manage app → Settings → Secrets
+# veya ortam değişkenleri üzerinden eklenmelidir. Sohbette/kodda açığa çıkan anahtarları yenileyin.
+_EMBEDDED_KEY_FALLBACKS = {}
 
 
 def _is_placeholder_secret(value):
@@ -602,6 +594,55 @@ def _record_provider_diagnostic(provider, status, detail=""):
     except Exception:
         pass
 
+_AF_SUSPENDED_KEY_HASH = None
+
+
+def _af_key_fingerprint(af_key):
+    """Store only a one-way fingerprint so a rotated key is not blocked."""
+    if not af_key:
+        return ""
+    return hashlib.sha256(str(af_key).encode("utf-8")).hexdigest()[:20]
+
+
+def _af_is_suspended(af_key):
+    """Whether this exact API-Football key was reported as suspended in this session."""
+    fingerprint = _af_key_fingerprint(af_key)
+    if not fingerprint:
+        return False
+    try:
+        if st.session_state.get("_af_suspended_key_fingerprint") == fingerprint:
+            return True
+    except Exception:
+        pass
+    return _AF_SUSPENDED_KEY_HASH == fingerprint
+
+
+def _af_mark_suspended(af_key, detail=""):
+    """Stop repeating requests with an API-Football account the provider suspended."""
+    global _AF_SUSPENDED_KEY_HASH
+    fingerprint = _af_key_fingerprint(af_key)
+    if not fingerprint:
+        return
+    _AF_SUSPENDED_KEY_HASH = fingerprint
+    try:
+        st.session_state["_af_suspended_key_fingerprint"] = fingerprint
+    except Exception:
+        pass
+    _record_provider_diagnostic(
+        "API-Football", "hesap askıda — bu oturumda devre dışı bırakıldı",
+        "API-Football hesabının sağlayıcı tarafından askıya alındığı bildirildi. Diğer kaynaklara geçiliyor."
+    )
+
+
+def _af_payload_is_suspended(payload):
+    if not isinstance(payload, dict):
+        return False
+    errors = payload.get("errors") or {}
+    error_text = str(errors).lower()
+    return ("account is suspended" in error_text
+            or ("suspended" in error_text and "access" in error_text))
+
+
 def _provider_diagnostic_text():
     if not _PROVIDER_DIAGNOSTICS:
         return "Sağlayıcılar yanıt vermedi veya bu tarih için kayıt bulamadı."
@@ -917,7 +958,7 @@ def ninjas_fixtures(_key, league_code, date_str):
         if not isinstance(payload, list):
             _record_provider_diagnostic("API Ninjas", "beklenmeyen yanıt", str(payload)[:160])
             return []
-        rows = [_ninjas_normalize_match(x) for x in payload if isinstance(x, dict)]
+        rows = [_ninjas_normalize_match(x, league_code) for x in payload if isinstance(x, dict)]
         _record_provider_diagnostic("API Ninjas", "başarılı" if rows else "HTTP 200 / boş sonuç", f"{league_code}: {len(rows)} maç")
         return rows
     except requests.exceptions.Timeout:
@@ -946,10 +987,11 @@ def _ninjas_normalize_match(m, league_code=None):
     else:
         league_name = str(league_value or "")
         league_country = ""
-    if league_code in _NINJAS_COMPETITIONS:
-        fallback_name, fallback_country, _fallback_tier = _NINJAS_COMPETITIONS[league_code]
-        league_name = league_name or fallback_name
-        league_country = league_country or fallback_country
+    slug = str(league_code or (league_value if isinstance(league_value, str) else "")).strip().lower()
+    if slug in _NINJAS_COMPETITIONS:
+        fallback_name, fallback_country, _fallback_tier = _NINJAS_COMPETITIONS[slug]
+        league_name = fallback_name
+        league_country = fallback_country
     return {
         "id": m.get("game_id"), "utcDate": m.get("start_time") or m.get("date", ""),
         "status": status_map.get(status, "SCHEDULED"),
@@ -1290,37 +1332,50 @@ def merge_league_providers(af_index, hl_rows):
     # Katalogda başka lig bırakma: yalnızca talep edilen ligler ve turnuva.
     return _build_curated_league_index(merged)
 
-@st.cache_data(ttl=21600, show_spinner=False)
 def af_fetch_all_leagues(af_key):
-    """Ligleri dinamik çeker; istenen dört üst ligi ayrıca ID ile doğrular/ekler."""
+    """API-Football katalogu; askıya alınmış hesapta istekleri durdurur."""
     if not af_key:
+        return []
+    if _af_is_suspended(af_key):
+        _record_provider_diagnostic("API-Football lig kataloğu", "hesap askıda — atlandı")
         return []
     headers = {"x-apisports-key": af_key}
     found = {}
     try:
-        r = requests.get(f"{AF_BASE}/leagues", headers=headers, timeout=25)
+        r = requests.get(f"{AF_BASE}/leagues", headers=headers, timeout=20)
         if r.status_code == 200:
-            for item in r.json().get("response", []):
-                league_id = (item.get("league") or {}).get("id")
-                if league_id:
-                    found[league_id] = item
-    except Exception:
-        pass
-
-    # Öncelikli ligler: tek tek çağır, mevcut kayıtları tekrar sorgulama.
-    for league_id in _PRIORITY_LEAGUES:
-        if league_id in found:
-            continue
-        try:
-            r = requests.get(f"{AF_BASE}/leagues", headers=headers,
-                             params={"id": league_id}, timeout=20)
-            if r.status_code == 200:
-                for item in r.json().get("response", []):
-                    returned_id = (item.get("league") or {}).get("id")
-                    if returned_id:
-                        found[returned_id] = item
-        except Exception:
-            continue
+            payload = r.json()
+            if _af_payload_is_suspended(payload):
+                _af_mark_suspended(af_key)
+                return []
+            if isinstance(payload, dict):
+                for item in payload.get("response", []) or []:
+                    league_id = (item.get("league") or {}).get("id")
+                    if league_id:
+                        found[league_id] = item
+        else:
+            _record_provider_diagnostic("API-Football lig kataloğu", f"HTTP {r.status_code}")
+    except Exception as exc:
+        _record_provider_diagnostic("API-Football lig kataloğu", type(exc).__name__)
+    # Only query the priority IDs if the general catalogue succeeded and the account is active.
+    if found and not _af_is_suspended(af_key):
+        for league_id in _PRIORITY_LEAGUES:
+            if league_id in found:
+                continue
+            try:
+                r = requests.get(f"{AF_BASE}/leagues", headers=headers,
+                                 params={"id": league_id}, timeout=15)
+                if r.status_code == 200:
+                    payload = r.json()
+                    if _af_payload_is_suspended(payload):
+                        _af_mark_suspended(af_key)
+                        break
+                    for item in payload.get("response", []) or []:
+                        returned_id = (item.get("league") or {}).get("id")
+                        if returned_id:
+                            found[returned_id] = item
+            except Exception:
+                continue
     return list(found.values())
 
 
@@ -1437,6 +1492,9 @@ def af_fixtures_by_date(af_key, date_str, league_id=None, season=None):
     if not af_key:
         _record_provider_diagnostic("API-Football", "anahtar bulunamadı")
         return []
+    if _af_is_suspended(af_key):
+        _record_provider_diagnostic("API-Football", "hesap askıda — atlandı")
+        return []
     params = {"date": date_str, "timezone": "Europe/Istanbul"}
     if league_id: params["league"] = int(league_id)
     if season: params["season"] = int(season)
@@ -1447,9 +1505,13 @@ def af_fixtures_by_date(af_key, date_str, league_id=None, season=None):
             _record_provider_diagnostic("API-Football", f"HTTP {r.status_code}", (r.text or "")[:160])
             return []
         payload = r.json()
+        if _af_payload_is_suspended(payload):
+            _af_mark_suspended(af_key)
+            return []
         errors = payload.get("errors") if isinstance(payload, dict) else None
         if errors:
             _record_provider_diagnostic("API-Football", "API hatası", str(errors)[:200])
+            return []
         rows = payload.get("response", []) if isinstance(payload, dict) else []
         _record_provider_diagnostic("API-Football", "başarılı" if rows else "HTTP 200 / boş sonuç",
                                     f"league={league_id or 'all'}, season={season or 'auto'}, maç={len(rows)}")
@@ -1467,7 +1529,7 @@ def af_fixtures_by_date(af_key, date_str, league_id=None, season=None):
 
 def af_fixtures_by_range(af_key, league_id, date_from, date_to):
     """API-Football from/to sorgusu; sezon parametresi zorlanmaz."""
-    if not af_key or not league_id:
+    if not af_key or not league_id or _af_is_suspended(af_key):
         return []
     try:
         r = requests.get(f"{AF_BASE}/fixtures", headers={"x-apisports-key": af_key},
@@ -1477,9 +1539,13 @@ def af_fixtures_by_range(af_key, league_id, date_from, date_to):
             _record_provider_diagnostic("API-Football tarih aralığı", f"HTTP {r.status_code}", (r.text or "")[:160])
             return []
         payload = r.json()
+        if _af_payload_is_suspended(payload):
+            _af_mark_suspended(af_key)
+            return []
         errors = payload.get("errors") if isinstance(payload, dict) else None
         if errors:
             _record_provider_diagnostic("API-Football tarih aralığı", "API hatası", str(errors)[:200])
+            return []
         rows = payload.get("response", []) if isinstance(payload, dict) else []
         _record_provider_diagnostic("API-Football tarih aralığı", "başarılı" if rows else "boş sonuç",
                                     f"league={league_id}, maç={len(rows)}")
@@ -1497,7 +1563,7 @@ def af_fixtures_by_range(af_key, league_id, date_from, date_to):
 
 def af_lookup_league(af_key, league_name, country_name, target_date):
     """Lig kataloğu eksikse API-Football /leagues?search=... ile ID'yi bul."""
-    if not af_key or not league_name:
+    if not af_key or not league_name or _af_is_suspended(af_key):
         return None, None
     try:
         params = {"search": str(league_name)}
@@ -1509,9 +1575,13 @@ def af_lookup_league(af_key, league_name, country_name, target_date):
             _record_provider_diagnostic("API-Football lig arama", f"HTTP {response.status_code}", (response.text or "")[:150])
             return None, None
         payload = response.json()
+        if _af_payload_is_suspended(payload):
+            _af_mark_suspended(af_key)
+            return None, None
         errors = payload.get("errors") if isinstance(payload, dict) else None
         if errors:
             _record_provider_diagnostic("API-Football lig arama", "API hatası", str(errors)[:180])
+            return None, None
         candidates = payload.get("response", []) if isinstance(payload, dict) else []
         wanted_name = _league_search_key(league_name)
         wanted_names = {wanted_name}
@@ -1555,7 +1625,7 @@ def af_lookup_league(af_key, league_name, country_name, target_date):
 
 @st.cache_data(ttl=1800, show_spinner=False)
 def af_team_fixtures(af_key, team_id, n):
-    if not af_key:
+    if not af_key or _af_is_suspended(af_key):
         return []
     try:
         r = requests.get(f"{AF_BASE}/fixtures", headers={"x-apisports-key": af_key},
@@ -1573,7 +1643,7 @@ def af_team_fixtures(af_key, team_id, n):
 
 @st.cache_data(ttl=1800, show_spinner=False)
 def af_h2h_fixtures(af_key, team1_id, team2_id, n):
-    if not af_key:
+    if not af_key or _af_is_suspended(af_key):
         return []
     try:
         r = requests.get(f"{AF_BASE}/fixtures/headtohead", headers={"x-apisports-key": af_key},
@@ -1592,7 +1662,7 @@ def af_h2h_fixtures(af_key, team1_id, team2_id, n):
 @st.cache_data(ttl=3600, show_spinner=False)
 def af_standings_norm(af_key, league_id, season):
     """fd.org'un api_standings() çıktısıyla AYNI şemada (list of rows)."""
-    if not af_key or not league_id:
+    if not af_key or not league_id or _af_is_suspended(af_key):
         return []
     try:
         r = requests.get(f"{AF_BASE}/standings", headers={"x-apisports-key": af_key},
@@ -1623,7 +1693,7 @@ def af_standings_norm(af_key, league_id, season):
 @st.cache_data(ttl=3600, show_spinner=False)
 def af_topscorers_norm(af_key, league_id, season):
     """fd.org'un api_scorers() çıktısıyla AYNI şemada (list of {player,team,goals})."""
-    if not af_key or not league_id:
+    if not af_key or not league_id or _af_is_suspended(af_key):
         return []
     try:
         r = requests.get(f"{AF_BASE}/players/topscorers", headers={"x-apisports-key": af_key},
@@ -1983,16 +2053,16 @@ def get_matches_for_selection(af_key, sel_all_leagues, sel_af_id, sel_season_yea
                                league_name=None, country_name=None,
                                highlightly_id=None, ninjas_code=None):
     """
-    Öncelik: API-Football → Highlightly → API Ninjas → football-data.org.
-    Sofascore 403/bot korumasına bağımlılık kaldırıldı. Lig ID'si eksik olsa bile
-    API-Football ve Highlightly lig adı/ülke ile sorgulanır.
+    Öncelik: Highlightly + API Ninjas, uygun/aktifse API-Football ve football-data.org.
+    API-Football hesabı askıya alındıysa tekrar denenmez; diğer kaynaklar devam eder.
+    Sofascore 403/bot korumasına bağımlılık yoktur.
     """
     _PROVIDER_DIAGNOSTICS.clear()
 
-    # Tüm hedef ligler: global fikstürü al, ülke+lig adı üzerinden yalnızca
-    # küratörlü havuzu tut. Highlightly maç yanıtındaki country alanı kökten okunur.
+    # Tüm hedef ligler: her kaynağı bağımsız dene; askıya alınmış API-Football'ı atla.
     if sel_all_leagues:
-        hl_rows, af_rows = [], []
+        hl_rows, af_rows, ninja_rows = [], [], []
+
         if HIGHLIGHTLY_KEY or RAPIDAPI_KEY:
             try:
                 hl_rows = highlightly_fixtures(
@@ -2002,45 +2072,61 @@ def get_matches_for_selection(af_key, sel_all_leagues, sel_af_id, sel_season_yea
                 hl_rows = [m for m in hl_rows if m.get("status") in ("SCHEDULED", "POSTPONED")]
             except Exception as exc:
                 _record_provider_diagnostic("Highlightly tüm ligler", type(exc).__name__)
-        if af_key:
+        else:
+            _record_provider_diagnostic("Highlightly", "anahtar bulunamadı")
+
+        if af_key and not _af_is_suspended(af_key):
             raw_all = af_fixtures_by_date(af_key, dt)
             raw_all = [fx for fx in raw_all
                        if (fx.get("fixture", {}) or {}).get("status", {}).get("short")
                        in ("NS", "TBD", "PST")]
             af_rows = [af_normalize_fixture(fx) for fx in raw_all]
-        # Tek bir analiz çalışmasında takım ID'lerini farklı sağlayıcılar arasında
-        # karıştırmamak için sonuçları birleştirme; dolu olan kaynağın tamamını seç.
-        af_curated = _merge_curated_fixture_rows(af_rows, [])
-        hl_curated = _merge_curated_fixture_rows([], hl_rows)
-        if af_curated or hl_curated:
-            if len(af_curated) >= len(hl_curated):
-                return af_curated[:lim], "ÖNCELİKLİ LİGLER (API-Football)", None, {}
-            return hl_curated[:lim], "ÖNCELİKLİ LİGLER (Highlightly)", None, {}
-        # API Ninjas global endpoint sağlamaz. Yalnızca kendi desteklediği ve
-        # seçili katalogda bulunan yarışmalar denenir; istek sayısı sınırlıdır.
+        elif af_key:
+            _record_provider_diagnostic("API-Football", "hesap askıda — atlandı")
+
+        # API Ninjas tüm lig endpoint'i sunmaz; yalnızca desteklediği hedef yarışmaları
+        # tek tek sorgula. Normalizasyonda lig kodu da iletilir ki küratörlü filtre
+        # her maçı doğru lig/ülkeyle eşleştirebilsin.
         ninjas_codes = []
         for spec in _CURATED_LEAGUE_SPECS:
             code = _CURATED_NINJAS_CODES.get(spec["key"])
             if code and code not in ninjas_codes:
                 ninjas_codes.append(code)
-        ninja_rows = []
-        for code in ninjas_codes:
-            rows = ninjas_fixtures(API_NINJAS_KEY, code, dt) if API_NINJAS_KEY else []
-            ninja_rows.extend(rows)
-        ninja_curated = _merge_curated_fixture_rows(ninja_rows, [])
-        if ninja_curated:
-            return ninja_curated[:lim], "ÖNCELİKLİ LİGLER (API Ninjas)", None, {}
-        hint = "Seçili tarih için hedef liglerden maç alınamadı.\n" + _provider_diagnostic_text()
+        if API_NINJAS_KEY:
+            for code in ninjas_codes:
+                rows = ninjas_fixtures(API_NINJAS_KEY, code, dt)
+                ninja_rows.extend(rows)
+        else:
+            _record_provider_diagnostic("API Ninjas", "anahtar bulunamadı")
+
+        # Üç sağlayıcıdan gelen maçları tekilleştir; her maç kendi kaynak ID'sini
+        # ve kendi kaynak işaretini korur (form/H2H başka API ID'siyle karışmaz).
+        combined = _merge_curated_fixture_rows(af_rows + ninja_rows, hl_rows)
+        if combined:
+            source_names = []
+            if af_rows and not _af_is_suspended(af_key): source_names.append("API-Football")
+            if hl_rows: source_names.append("Highlightly")
+            if ninja_rows: source_names.append("API Ninjas")
+            return combined[:lim], "ÇOKLU KAYNAK: " + " + ".join(source_names), None, {}
+
+        hint = (
+            "Seçili tarih için hedef liglerden maç alınamadı. Bu, mutlaka o gün maç olmadığı anlamına gelmez.\n"
+            + _provider_diagnostic_text()
+            + "\n\nAPI-Football hesabı askıya alınmışsa kod bu kaynağı tekrar tekrar çağırmaz; "
+              "Highlightly ve API Ninjas bağımsız denenir."
+        )
         return [], "Kaynaklardan sonuç alınamadı", hint, {}
 
     # Lig ID'si listelenememişse API-Football'dan tam ad + ülke ile çözümle.
     resolved_af_id = sel_af_id
     resolved_season = sel_season_year
-    if not resolved_af_id and af_key and league_name and country_name:
+    if not resolved_af_id and af_key and league_name and country_name and not _af_is_suspended(af_key):
         resolved_af_id, resolved_season = af_lookup_league(af_key, league_name, country_name, dt)
+    elif af_key and _af_is_suspended(af_key):
+        _record_provider_diagnostic("API-Football", "hesap askıda — atlandı")
 
     # 1) API-Football: sezonlu, sezonsuz ve tarih aralıklı sorgu.
-    if af_key and resolved_af_id:
+    if af_key and resolved_af_id and not _af_is_suspended(af_key):
         seasons_to_try = []
         for value in (resolved_season, int(str(dt)[:4]), int(str(dt)[:4]) - 1):
             if value and value not in seasons_to_try:
@@ -2064,7 +2150,7 @@ def get_matches_for_selection(af_key, sel_all_leagues, sel_af_id, sel_season_yea
                in ("NS", "TBD", "PST")]
         if raw:
             return [af_normalize_fixture(fx) for fx in raw[:lim]], "API-Football (tarih aralığı)", None, {}
-    elif af_key:
+    elif af_key and not _af_is_suspended(af_key):
         _record_provider_diagnostic("API-Football", "lig ID çözümlenemedi", f"{league_name} / {country_name}")
 
     # 2) Highlightly: ID varsa önce ID, yoksa isim + ülke; ID sorgusu boşsa isimle bir kez daha dene.
@@ -2286,10 +2372,24 @@ with st.sidebar:
     st.caption("Yalnızca aşağıdaki hedef ligler taranır. Ana ligler önce, 2. ve 3. ligler sonra gelir. Ülke/lig arayabilir veya tek seçimle hedef liglerin tamamını birlikte tarayabilirsin.")
 
     league_index = []
+    if AF_KEY_DEFAULT and _af_is_suspended(AF_KEY_DEFAULT):
+        st.warning("API-Football hesabı sağlayıcı tarafından askıya alınmış. Bu kaynak otomatik devre dışı; maçlar Highlightly ve API Ninjas üzerinden aranacak. Hesabın yeniden açılması için API-Football destek paneli gerekir.")
     _af_league_rows = []
     _hl_league_rows = []
-    if AF_KEY_DEFAULT:
-        _af_league_rows = af_fetch_all_leagues(AF_KEY_DEFAULT)
+    if AF_KEY_DEFAULT and not _af_is_suspended(AF_KEY_DEFAULT):
+        _af_cache_key = _af_key_fingerprint(AF_KEY_DEFAULT)
+        _af_cache = st.session_state.get("_af_league_catalog_cache")
+        if (isinstance(_af_cache, dict)
+                and _af_cache.get("key") == _af_cache_key
+                and time.time() - float(_af_cache.get("saved_at", 0)) < 21600):
+            _af_league_rows = _af_cache.get("rows", [])
+        else:
+            _af_league_rows = af_fetch_all_leagues(AF_KEY_DEFAULT)
+            st.session_state["_af_league_catalog_cache"] = {
+                "key": _af_cache_key, "saved_at": time.time(), "rows": _af_league_rows
+            }
+    if AF_KEY_DEFAULT and _af_is_suspended(AF_KEY_DEFAULT):
+        st.warning("API-Football hesabı askıya alınmış; bu kaynak atlandı. Maçlar Highlightly ve API Ninjas üzerinden aranacak.")
     if HIGHLIGHTLY_KEY or RAPIDAPI_KEY:
         _hl_league_rows = highlightly_fetch_all_leagues(HIGHLIGHTLY_KEY or RAPIDAPI_KEY, RAPIDAPI_KEY)
     if _af_league_rows:
@@ -2405,7 +2505,7 @@ with st.sidebar:
         sel_ninjas_code = sel_league_obj.get("ninjas_code")
         sel_is_cup = sel_league_obj.get("type") == "Cup"
         _active_sources = []
-        if sel_af_id: _active_sources.append("API-Football")
+        if sel_af_id and not _af_is_suspended(AF_KEY_DEFAULT): _active_sources.append("API-Football")
         if sel_highlightly_id: _active_sources.append("Highlightly")
         if sel_ninjas_code: _active_sources.append("API Ninjas")
         if sel_code: _active_sources.append("football-data.org")
@@ -2456,7 +2556,7 @@ border-radius:6px;padding:8px 10px;font-size:.73rem;color:#7a9ab8;line-height:1.
         apifootball_key = AF_KEY_DEFAULT
 
     auto_odds = st.checkbox("✅ Oranları otomatik çek", value=True,
-        help="The Odds API → API-Football → fdco.uk CSV → model tahmini sırasıyla dener")
+        help="The Odds API → erişilebiliyorsa API-Football → fdco.uk CSV → model tahmini sırasıyla dener")
     fetch_special_markets = st.checkbox(
         "🎯 İY/MS + kesin skor oranlarını da çek (ek API kredisi)", value=False,
         help="The Odds API destekliyorsa 1/2, 2/1, doğru skor ve ilk yarı doğru skor oranlarını getirir. Pazar/plan desteği yoksa boş bırakılır. Maç başına ek API kredisi tüketebilir."
@@ -3516,6 +3616,8 @@ FD_TO_AF_LEAGUE = {
 
 @st.cache_data(ttl=3600, show_spinner=False)
 def af_get(endpoint, params, key):
+    if not key or _af_is_suspended(key):
+        return []
     try:
         r = requests.get(
             f"{AF_BASE}/{endpoint}",
@@ -3524,6 +3626,12 @@ def af_get(endpoint, params, key):
         )
         if r.status_code == 200:
             data = r.json()
+            if _af_payload_is_suspended(data):
+                _af_mark_suspended(key)
+                return []
+            if isinstance(data, dict) and data.get("errors"):
+                _record_provider_diagnostic("API-Football oran/istatistik", "API hatası", str(data.get("errors"))[:180])
+                return []
             if debug:
                 rem = r.headers.get("X-RateLimit-Remaining","?")
                 st.caption(f"🐛 AF /{endpoint} → {r.status_code} | Kalan istek: {rem}")
