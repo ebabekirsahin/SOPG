@@ -567,24 +567,47 @@ _AF_ID_TO_FDORG = {
 }
 
 
-@st.cache_data(ttl=21600, show_spinner=False)  # 6 saat — lig listesi nadiren değişir
+# Kullanıcının özellikle istediği üst ligler. API-Football V3 lig ID'leri.
+# Genel /leagues cevabında görünmeseler bile ID ile ayrıca sorgulanırlar.
+_PRIORITY_LEAGUES = {
+    322: {"name": "Süper Lig", "country": "Turkey"},
+    259: {"name": "Ekstraklasa", "country": "Poland"},
+    135: {"name": "Superliga", "country": "Denmark"},
+    253: {"name": "Eliteserien", "country": "Norway"},
+}
+
+@st.cache_data(ttl=21600, show_spinner=False)
 def af_fetch_all_leagues(af_key):
-    """
-    Madde 24 — DİNAMİK LİG KEŞFİ.
-    API-Football /leagues endpoint'i API'nin sağlayabildiği TÜM ligleri
-    ve kupaları döndürür. SUPPORTED_LEAGUES gibi elle sınırlı bir liste YOK.
-    """
+    """Ligleri dinamik çeker; istenen dört üst ligi ayrıca ID ile doğrular/ekler."""
     if not af_key:
         return []
+    headers = {"x-apisports-key": af_key}
+    found = {}
     try:
-        r = requests.get(f"{AF_BASE}/leagues",
-                          headers={"x-apisports-key": af_key},
-                          timeout=25)
-        if r.status_code != 200:
-            return []
-        return r.json().get("response", [])
+        r = requests.get(f"{AF_BASE}/leagues", headers=headers, timeout=25)
+        if r.status_code == 200:
+            for item in r.json().get("response", []):
+                league_id = (item.get("league") or {}).get("id")
+                if league_id:
+                    found[league_id] = item
     except Exception:
-        return []
+        pass
+
+    # Öncelikli ligler: tek tek çağır, mevcut kayıtları tekrar sorgulama.
+    for league_id in _PRIORITY_LEAGUES:
+        if league_id in found:
+            continue
+        try:
+            r = requests.get(f"{AF_BASE}/leagues", headers=headers,
+                             params={"id": league_id}, timeout=20)
+            if r.status_code == 200:
+                for item in r.json().get("response", []):
+                    returned_id = (item.get("league") or {}).get("id")
+                    if returned_id:
+                        found[returned_id] = item
+        except Exception:
+            continue
+    return list(found.values())
 
 
 def _league_data_quality(season_obj):
@@ -1359,8 +1382,19 @@ with st.sidebar:
 
         if search_q.strip():
             q = search_q.strip().lower()
+            _search_aliases = {
+                "trendyol": ("süper lig", "turkey"),
+                "turkiye": ("turkey", "süper lig"),
+                "türkiye": ("turkey", "süper lig"),
+                "polonya": ("poland", "ekstraklasa"),
+                "danimarka": ("denmark", "superliga"),
+                "norveç": ("norway", "eliteserien"),
+                "norvec": ("norway", "eliteserien"),
+            }
+            _terms = (q,) + _search_aliases.get(q, ())
             found = [l for l in league_index
-                     if q in l["league_name"].lower() or q in l["country"].lower()]
+                     if any(term in l["league_name"].lower() or term in l["country"].lower()
+                            for term in _terms)]
             found.sort(key=lambda l: -l["data_quality"])
             sel_all_leagues = False
             if not found:
