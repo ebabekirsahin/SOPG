@@ -64,7 +64,12 @@ _SECRET_STATUS = {}
 # Fallback values copied from the user's supplied source file.
 # Streamlit Secrets and environment variables always take precedence.
 # Since these values were shared in chat/source code, rotate them in the provider dashboards.
-_EMBEDDED_KEY_FALLBACKS = {}  # Güvenlik: API anahtarları kaynak koda gömülmez.
+_EMBEDDED_KEY_FALLBACKS = {
+    "AF_KEY": "b30caea6f2a4c305ff317308de0b917d",
+    "FD_KEY": "5cc88bf0dbac4fb699482886eb4c2270",
+    "GROQ_KEY": "org_01m8ph35nnexcvq7h6g9bqtwae",
+    "ODDS_API_KEY": "de214473cadeb7c7589026555786d8d9",
+}
 
 
 def _is_placeholder_secret(value):
@@ -137,10 +142,8 @@ def _get_secret(name, env_fallback=None):
             return value
         saw_blank = True
 
-    # Last-resort fallback from the user's earlier source file. This prevents
-    # the app from falsely reporting missing required keys when the Cloud Secrets
-    # panel has not yet been configured. Replace these exposed values with rotated
-    # credentials; valid Secrets/env values above override them.
+    # Son çare: kaynak dosyada tanımlı API anahtarı yedekleri.
+    # Streamlit Secrets veya ortam değişkenleri varsa öncelik onlardadır.
     fallback = _EMBEDDED_KEY_FALLBACKS.get(name)
     if fallback and not _is_placeholder_secret(fallback):
         _SECRET_STATUS[name] = (
@@ -159,8 +162,8 @@ def _get_secret(name, env_fallback=None):
     return ""
 
 
-# API anahtarları yalnızca Streamlit Secrets veya ortam değişkenlerinden okunur.
-# Daha önce sohbet/kaynak kodunda paylaşılmış anahtarları servis panellerinden yenileyin.
+# API anahtarları öncelikle Streamlit Secrets/ortam değişkenlerinden,
+# bunlar yoksa yukarıdaki dosya içi yedeklerden okunur.
 FD_KEY               = _get_secret("FD_KEY", "FOOTBALL_DATA_KEY")
 AF_KEY_DEFAULT       = _get_secret("AF_KEY", "API_FOOTBALL_KEY")
 GROQ_KEY             = _get_secret("GROQ_KEY", "GROQ_API_KEY")
@@ -562,33 +565,6 @@ _AF_ID_TO_FDORG = {
     2: "CL", 3: "EL", 848: "ECL",
     71: "BSA",
 }
-
-# Hızlı erişim: istenen dört ülkenin en üst ligleri (API-Football v3).
-_FEATURED_LEAGUES = {
-    "Trendyol Süper Lig": {"id": 322},
-    "Polonya Ekstraklasa": {"id": 259},
-    "Danimarka Superliga": {"id": 135},
-    "Norveç Eliteserien": {"id": 253},
-}
-
-
-@st.cache_data(ttl=21600, show_spinner=False)
-def af_fetch_league_by_id(af_key, league_id):
-    """Lig ana listede yoksa API-Football'dan ID ile ayrıca getir."""
-    if not af_key or not league_id:
-        return []
-    try:
-        r = requests.get(
-            f"{AF_BASE}/leagues",
-            headers={"x-apisports-key": af_key},
-            params={"id": league_id},
-            timeout=20,
-        )
-        if r.status_code != 200:
-            return []
-        return r.json().get("response", [])
-    except Exception:
-        return []
 
 
 @st.cache_data(ttl=21600, show_spinner=False)  # 6 saat — lig listesi nadiren değişir
@@ -1360,16 +1336,6 @@ with st.sidebar:
         _raw_leagues = af_fetch_all_leagues(AF_KEY_DEFAULT)
         league_index = build_league_index(_raw_leagues)
 
-        # Ana /leagues listesinde görünmeyen hedef ligleri ID ile ayrıca sorgula.
-        existing_ids = {item["league_id"] for item in league_index}
-        for featured in _FEATURED_LEAGUES.values():
-            if featured["id"] not in existing_ids:
-                extra_raw = af_fetch_league_by_id(AF_KEY_DEFAULT, featured["id"])
-                if extra_raw:
-                    extra_index = build_league_index(extra_raw)
-                    league_index.extend(extra_index)
-                    existing_ids.update(item["league_id"] for item in extra_index)
-
     if not league_index:
         st.error("❌ API-Football lig listesi çekilemedi (key yok / rate limit / "
                   "ağ hatası) — eski sabit fd.org lig listesine düşülüyor.")
@@ -1388,74 +1354,45 @@ with st.sidebar:
         sel_is_cup      = False
     else:
         ALL_LEAGUES_LABEL = "🌍 TÜM LİGLER"
-        FEATURED_DEFAULT = "— Ülke / lig listesinden seç —"
-        featured_pick = st.selectbox(
-            "⭐ Hızlı Lig Seçimi",
-            [FEATURED_DEFAULT] + list(_FEATURED_LEAGUES.keys()),
-            help="Trendyol Süper Lig, Polonya, Danimarka ve Norveç en üst liglerine doğrudan eriş."
-        )
+        search_q = st.text_input("🔍 Lig / Ülke Ara",
+                                  placeholder="ör: Süper Lig, Brazil, MLS, Bundesliga...")
 
-        if featured_pick != FEATURED_DEFAULT:
-            featured_id = _FEATURED_LEAGUES[featured_pick]["id"]
-            sel_league_obj = next(
-                (l for l in league_index if l["league_id"] == featured_id),
-                None
-            )
+        if search_q.strip():
+            q = search_q.strip().lower()
+            found = [l for l in league_index
+                     if q in l["league_name"].lower() or q in l["country"].lower()]
+            found.sort(key=lambda l: -l["data_quality"])
             sel_all_leagues = False
-            if sel_league_obj is None:
-                st.warning(
-                    f"{featured_pick} API-Football hesabının erişebildiği lig listesinde "
-                    "bulunamadı. API planı / sezon erişimini kontrol et."
-                )
-        else:
-            search_q = st.text_input(
-                "🔍 Lig / Ülke Ara",
-                placeholder="ör: Süper Lig, Poland, Denmark, Norway, MLS, Bundesliga..."
-            )
-
-            if search_q.strip():
-                q = search_q.strip().lower()
-                found = [
-                    l for l in league_index
-                    if q in l["league_name"].lower() or q in l["country"].lower()
-                ]
-                found.sort(key=lambda l: -l["data_quality"])
-                sel_all_leagues = False
-                if not found:
-                    st.caption("Eşleşme yok.")
-                    sel_league_obj = None
-                else:
-                    opt_labels = [
-                        f"{l['country_flag'] or '🏳️'} {l['league_name']} — {l['country']} "
-                        f"(%{l['data_quality']:.0f})"
-                        for l in found[:40]
-                    ]
-                    pick = st.selectbox(f"Sonuçlar ({len(found)})", opt_labels)
-                    sel_league_obj = found[opt_labels.index(pick)]
+            if not found:
+                st.caption("Eşleşme yok.")
+                sel_league_obj = None
             else:
-                countries = sorted({l["country"] for l in league_index})
-                country_pick = st.selectbox("🌍 Ülke", [ALL_LEAGUES_LABEL] + countries)
-                sel_all_leagues = (country_pick == ALL_LEAGUES_LABEL)
+                opt_labels = [f"{l['country_flag'] or '🏳️'} {l['league_name']} — {l['country']} "
+                              f"(%{l['data_quality']:.0f})" for l in found[:40]]
+                pick = st.selectbox(f"Sonuçlar ({len(found)})", opt_labels)
+                sel_league_obj = found[opt_labels.index(pick)]
+        else:
+            countries = sorted({l["country"] for l in league_index})
+            country_pick = st.selectbox("🌍 Ülke", [ALL_LEAGUES_LABEL] + countries)
+            sel_all_leagues = (country_pick == ALL_LEAGUES_LABEL)
 
-                if sel_all_leagues:
-                    sel_league_obj = None
-                    st.caption(
-                        "Madde 26 — tüm ülkelerdeki yaklaşan maçlar taranır, "
-                        "sonuçlar veri kalitesine göre sıralanır (düşük veri "
-                        "kaliteli lig Premier League ile aynı güvende gösterilmez)."
-                    )
-                else:
-                    leagues_here = sorted(
-                        [l for l in league_index if l["country"] == country_pick],
-                        key=lambda l: (-l["data_quality"], l["league_name"])
-                    )
-                    league_labels = [
-                        f"{l['league_name']} ({'Kupa' if l['type']=='Cup' else 'Lig'}) "
-                        f"· %{l['data_quality']:.0f} veri kalitesi"
-                        for l in leagues_here
-                    ]
-                    lg_pick = st.selectbox("🏆 Lig", league_labels)
-                    sel_league_obj = leagues_here[league_labels.index(lg_pick)]
+            if sel_all_leagues:
+                sel_league_obj = None
+                st.caption("Madde 26 — tüm ülkelerdeki yaklaşan maçlar taranır, "
+                           "sonuçlar veri kalitesine göre sıralanır (düşük veri "
+                           "kaliteli lig Premier League ile aynı güvende gösterilmez).")
+            else:
+                leagues_here = sorted(
+                    [l for l in league_index if l["country"] == country_pick],
+                    key=lambda l: (-l["data_quality"], l["league_name"])
+                )
+                league_labels = [
+                    f"{l['league_name']} ({'Kupa' if l['type']=='Cup' else 'Lig'}) "
+                    f"· %{l['data_quality']:.0f} veri kalitesi"
+                    for l in leagues_here
+                ]
+                lg_pick = st.selectbox("🏆 Lig", league_labels)
+                sel_league_obj = leagues_here[league_labels.index(lg_pick)]
 
         if sel_league_obj:
             seasons_opts = sel_league_obj["all_seasons"]
