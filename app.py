@@ -755,6 +755,10 @@ def _hl_normalize_match(m):
     nums = re.findall(r"\d+", str(current))
     h_score = int(nums[0]) if len(nums) > 0 else None
     a_score = int(nums[1]) if len(nums) > 1 else None
+    league_obj = m.get("league") or {}
+    country_obj = league_obj.get("country") if isinstance(league_obj, dict) else None
+    hl_country = (country_obj.get("name", "") if isinstance(country_obj, dict)
+                  else str(country_obj or ""))
     return {
         "id": m.get("id"), "utcDate": m.get("date", ""),
         "status": status_map.get(desc, "SCHEDULED"),
@@ -765,9 +769,9 @@ def _hl_normalize_match(m):
         "score": {"fullTime": {"home": h_score, "away": a_score},
                   "halfTime": {"home": None, "away": None}},
         "goals": [], "_source": "highlightly",
-        "_hl_league_id": (m.get("league") or {}).get("id"),
-        "_hl_league_name": (m.get("league") or {}).get("name"),
-        "_hl_country": ((m.get("league") or {}).get("country") or {}).get("name", ""),
+        "_hl_league_id": league_obj.get("id") if isinstance(league_obj, dict) else None,
+        "_hl_league_name": league_obj.get("name") if isinstance(league_obj, dict) else "",
+        "_hl_country": hl_country,
         "_source": "highlightly",
     }
 
@@ -944,6 +948,112 @@ def _league_search_key(value):
     return re.sub(r"[^a-z0-9]+", "", s)
 
 
+# Kullanıcının İddaa/HT-FT analizinde istediği lig evreni.
+# Bunun dışındaki alt lig, bölgesel lig, genç ve kadın organizasyonları
+# katalogdan ve "tüm hedef ligler" taramasından özellikle çıkarılır.
+# Sıralama: önce ana ligler, sonra 2. ve 3. seviye ligler.
+_CURATED_LEAGUE_SPECS = [
+    # ANA LİGLER VE ANA TURNUVALAR
+    {"key":"tr_superlig", "country":"Turkey", "country_aliases":["turkey","turkiye"], "name":"Trendyol Süper Lig", "aliases":["superlig","trendyolsuperlig","turkishsuperlig"], "tier":0},
+    {"key":"eng_premier", "country":"England", "country_aliases":["england"], "name":"Premier League", "aliases":["premierleague","epl"], "tier":0},
+    {"key":"uefa_cl", "country":"Europe", "country_aliases":["europe","uefa","world","international"], "name":"UEFA Champions League", "aliases":["uefachampionsleague","championsleague"], "tier":0},
+    {"key":"fr_ligue1", "country":"France", "country_aliases":["france"], "name":"Ligue 1", "aliases":["ligue1","frenchligue1"], "tier":0},
+    {"key":"es_laliga", "country":"Spain", "country_aliases":["spain","espana"], "name":"LaLiga", "aliases":["laliga","primera division","spanishprimera"], "tier":0},
+    {"key":"it_seriea", "country":"Italy", "country_aliases":["italy","italia"], "name":"Serie A", "aliases":["seriea","italianseriea"], "tier":0},
+    {"key":"de_bundesliga", "country":"Germany", "country_aliases":["germany","deutschland"], "name":"Bundesliga", "aliases":["bundesliga","1bundesliga","germanbundesliga"], "tier":0},
+    {"key":"nl_eredivisie", "country":"Netherlands", "country_aliases":["netherlands","holland","the netherlands"], "name":"Eredivisie", "aliases":["eredivisie","dutcheredivisie"], "tier":0},
+    {"key":"be_proleague", "country":"Belgium", "country_aliases":["belgium"], "name":"Belgian Pro League", "aliases":["belgianproleague","jupilerproleague","firstdivisiona","proleague"], "tier":0},
+    {"key":"sco_premiership", "country":"Scotland", "country_aliases":["scotland"], "name":"Scottish Premiership", "aliases":["scottishpremiership","premiership"], "tier":0},
+    {"key":"at_bundesliga", "country":"Austria", "country_aliases":["austria","osterreich"], "name":"Austrian Bundesliga", "aliases":["austrianbundesliga","bundesliga","admiralbundesliga"], "tier":0},
+    {"key":"dk_superliga", "country":"Denmark", "country_aliases":["denmark","danmark"], "name":"Danish Superliga", "aliases":["danishsuperliga","superliga","superligaen","3fsuperliga"], "tier":0},
+    {"key":"ch_superleague", "country":"Switzerland", "country_aliases":["switzerland","schweiz","suisse"], "name":"Swiss Super League", "aliases":["swisssuperleague","switzerlandsuperleague","superleague"], "tier":0},
+    {"key":"no_eliteserien", "country":"Norway", "country_aliases":["norway","norge"], "name":"Eliteserien", "aliases":["eliteserien","norwegianeliteserien"], "tier":0},
+    {"key":"pl_ekstraklasa", "country":"Poland", "country_aliases":["poland","polska"], "name":"Ekstraklasa", "aliases":["ekstraklasa","polish-ekstraklasa"], "tier":0},
+    {"key":"gr_superleague", "country":"Greece", "country_aliases":["greece","hellas"], "name":"Greek Super League", "aliases":["greeksuperleague","superleague1","superleague"], "tier":0},
+    {"key":"ru_premier", "country":"Russia", "country_aliases":["russia","russianfederation"], "name":"Russian Premier League", "aliases":["russianpremierleague","premierleague","rpl"], "tier":0},
+    {"key":"au_aleague", "country":"Australia", "country_aliases":["australia"], "name":"A-League Men", "aliases":["aleaguemen","aleague","australianaleague"], "tier":0},
+    {"key":"jp_j1", "country":"Japan", "country_aliases":["japan"], "name":"J1 League", "aliases":["j1league","jleague1","meijiyasudaj1league"], "tier":0},
+    {"key":"kr_kleague1", "country":"South Korea", "country_aliases":["southkorea","korea","korearepublic","republicofkorea"], "name":"K League 1", "aliases":["kleague1","kleague1"], "tier":0},
+    {"key":"cn_superleague", "country":"China", "country_aliases":["china","prchina","peoplesrepublicofchina"], "name":"Chinese Super League", "aliases":["chinesesuperleague","superleague"], "tier":0},
+    # İKİNCİ VE ÜÇÜNCÜ SEVİYE LİGLER
+    {"key":"tr_1lig", "country":"Turkey", "country_aliases":["turkey","turkiye"], "name":"TFF 1. Lig", "aliases":["tff1lig","1lig","turkish1lig","turkishfirstleague","tfffirstleague"], "tier":1},
+    {"key":"eng_championship", "country":"England", "country_aliases":["england"], "name":"Championship", "aliases":["championship","eflchampionship"], "tier":1},
+    {"key":"eng_leagueone", "country":"England", "country_aliases":["england"], "name":"League One", "aliases":["leagueone","eflleagueone"], "tier":1},
+    {"key":"eng_leaguetwo", "country":"England", "country_aliases":["england"], "name":"League Two", "aliases":["leaguetwo","eflleaguetwo"], "tier":1},
+    {"key":"es_laliga2", "country":"Spain", "country_aliases":["spain","espana"], "name":"LaLiga 2", "aliases":["laliga2","segunda division","segundadivision","laligahypermotion"], "tier":1},
+    {"key":"it_serieb", "country":"Italy", "country_aliases":["italy","italia"], "name":"Serie B", "aliases":["serieb","italianserieb"], "tier":1},
+    {"key":"fr_ligue2", "country":"France", "country_aliases":["france"], "name":"Ligue 2", "aliases":["ligue2","frenchligue2"], "tier":1},
+    {"key":"de_bundesliga2", "country":"Germany", "country_aliases":["germany","deutschland"], "name":"2. Bundesliga", "aliases":["2bundesliga","bundesliga2","german2bundesliga"], "tier":1},
+    {"key":"de_3liga", "country":"Germany", "country_aliases":["germany","deutschland"], "name":"3. Liga", "aliases":["3liga","3bundesliga","german3liga"], "tier":2},
+    {"key":"nl_eerste", "country":"Netherlands", "country_aliases":["netherlands","holland","the netherlands"], "name":"Eerste Divisie", "aliases":["eerstedivisie","keuken kampioen divisie"], "tier":1},
+    {"key":"be_challenger", "country":"Belgium", "country_aliases":["belgium"], "name":"Challenger Pro League", "aliases":["challengerproleague","firstdivisionb","belgianfirstdivisionb"], "tier":1},
+]
+
+
+def _curated_spec_for_league(name, country=""):
+    n = _league_search_key(name)
+    c = _league_search_key(country)
+    if not n:
+        return None
+    for spec in _CURATED_LEAGUE_SPECS:
+        country_keys = {_league_search_key(x) for x in spec.get("country_aliases", [])}
+        # A country-less fixture is accepted only for the unique UEFA Champions League name.
+        if c and c not in country_keys:
+            continue
+        if not c and spec["key"] != "uefa_cl":
+            continue
+        aliases = {_league_search_key(x) for x in spec["aliases"]}
+        # Exact normalized league-name matching is intentional: it prevents
+        # "2. Bundesliga" being swallowed by "Bundesliga" and excludes youth,
+        # qualification, regional or similarly named competitions.
+        if n in aliases:
+            return spec
+    return None
+
+
+def _build_curated_league_index(merged):
+    """Return exactly the user's requested competitions, in the requested order."""
+    curated = []
+    for order, spec in enumerate(_CURATED_LEAGUE_SPECS):
+        candidates = [x for x in merged
+                      if _curated_spec_for_league(x.get("league_name", ""), x.get("country", ""))
+                      and _curated_spec_for_league(x.get("league_name", ""), x.get("country", ""))["key"] == spec["key"]]
+        # Prefer a provider-backed record; preserve all provider IDs from any aliases.
+        candidates.sort(key=lambda x: (
+            0 if x.get("af_id") else 1,
+            0 if x.get("highlightly_id") else 1,
+            0 if x.get("ninjas_code") else 1,
+        ))
+        if candidates:
+            item = dict(candidates[0])
+            for candidate in candidates[1:]:
+                for field in ("af_id", "highlightly_id", "ninjas_code", "fd_code"):
+                    if not item.get(field) and candidate.get(field):
+                        item[field] = candidate[field]
+                if not item.get("all_seasons") and candidate.get("all_seasons"):
+                    item["all_seasons"] = candidate["all_seasons"]
+        else:
+            # Entry stays selectable; when data provider has no league ID, fixture search
+            # falls back to the exact league/country name through Sofascore.
+            item = {
+                "league_id": -3000000 - order, "af_id": None,
+                "highlightly_id": None, "ninjas_code": None, "fd_code": None,
+                "provider": "sofascore", "logo": None, "country_code": "",
+                "country_flag": None, "data_quality": 0.0,
+                "current_season": date.today().year,
+                "all_seasons": [date.today().year], "type": "Cup" if spec["key"] == "uefa_cl" else "League",
+            }
+        item.update({
+            "league_name": spec["name"], "country": spec["country"],
+            "priority": spec["tier"], "curated_key": spec["key"],
+            "curated_order": order, "curated_tier": spec["tier"],
+        })
+        if not item.get("all_seasons"):
+            item["all_seasons"] = [item.get("current_season") or date.today().year]
+        curated.append(item)
+    return curated
+
+
 def _league_priority(name, country="", tier_hint=None):
     """Sıralama: öne çıkan ana ligler, ikinci ligler, diğer ligler, kupalar, kadın ligleri."""
     if tier_hint is not None:
@@ -951,6 +1061,10 @@ def _league_priority(name, country="", tier_hint=None):
             return int(tier_hint)
         except (TypeError, ValueError):
             pass
+
+    curated_spec = _curated_spec_for_league(name, country)
+    if curated_spec:
+        return int(curated_spec["tier"])
 
     n = _league_search_key(name)
     c = _league_search_key(country)
@@ -1015,11 +1129,19 @@ def merge_league_providers(af_index, hl_rows):
 
     # Highlightly league response: data[] -> id/name/country/seasons[]
     for raw in hl_rows or []:
+        if not isinstance(raw, dict):
+            continue
         name = raw.get("name") or ""
         country_obj = raw.get("country") or {}
-        country = country_obj.get("name") or "Dünya / Uluslararası"
+        if isinstance(country_obj, dict):
+            country = country_obj.get("name") or "Dünya / Uluslararası"
+            country_code = country_obj.get("code", "")
+        else:
+            country = str(country_obj).strip() or "Dünya / Uluslararası"
+            country_code = ""
         hid = raw.get("id")
-        seasons = [s.get("season") for s in raw.get("seasons", []) if s.get("season")]
+        seasons = [s.get("season") for s in (raw.get("seasons") or [])
+                   if isinstance(s, dict) and s.get("season")]
         if not hid or not name:
             continue
         key_name, key_country = _league_search_key(name), _league_search_key(country)
@@ -1036,7 +1158,7 @@ def merge_league_providers(af_index, hl_rows):
             synthetic = -(abs(int(hid)) + 100000000)
         merged.append({
             "league_id": synthetic, "af_id": None, "highlightly_id": hid, "ninjas_code": None,
-            "league_name": name, "country": country, "country_code": country_obj.get("code", ""),
+            "league_name": name, "country": country, "country_code": country_code,
             "country_flag": None, "logo": raw.get("logo"), "type": "League",
             "current_season": max(seasons) if seasons else 2026,
             "all_seasons": sorted(set(seasons), reverse=True) if seasons else [2026],
@@ -1070,11 +1192,8 @@ def merge_league_providers(af_index, hl_rows):
         else:
             match["ninjas_code"] = slug
             match["priority"] = max(match.get("priority", 0), tier)
-    for x in merged:
-        x.setdefault("priority", _league_priority(x.get("league_name"), x.get("country")))
-    merged.sort(key=lambda x: (x.get("priority", 9), -float(x.get("data_quality") or 0),
-                               x.get("country", ""), x.get("league_name", "")))
-    return merged
+    # Katalogda başka lig bırakma: yalnızca talep edilen ligler ve turnuva.
+    return _build_curated_league_index(merged)
 
 @st.cache_data(ttl=21600, show_spinner=False)
 def af_fetch_all_leagues(af_key):
@@ -1214,6 +1333,7 @@ def af_normalize_fixture(fx):
         "_af_league_name": league.get("name"),
         "_af_country": league.get("country"),
         "_af_season": league.get("season"),
+        "_source": "af",
     }
 
 
@@ -1639,6 +1759,60 @@ def sofascore_h2h_matches(event_id, n):
         return []
 
 
+def _fixture_league_meta(match):
+    name = (match.get("_curated_league_name") or match.get("_hl_league_name")
+            or match.get("_af_league_name") or match.get("_league_name") or "")
+    country = (match.get("_curated_country") or match.get("_hl_country")
+               or match.get("_af_country") or match.get("_league_country") or "")
+    return name, country
+
+
+def _mark_curated_fixture(match):
+    name, country = _fixture_league_meta(match)
+    spec = _curated_spec_for_league(name, country)
+    if not spec:
+        return None
+    match["_curated_key"] = spec["key"]
+    match["_curated_order"] = _CURATED_LEAGUE_SPECS.index(spec)
+    match["_curated_league_name"] = spec["name"]
+    match["_curated_country"] = spec["country"]
+    match["_curated_tier"] = spec["tier"]
+    return match
+
+
+def _merge_curated_fixture_rows(af_rows, hl_rows):
+    """Combine curated AF/Highlightly fixtures while preferring AF IDs on duplicates."""
+    by_key = {}
+    for raw in list(af_rows or []) + list(hl_rows or []):
+        if not isinstance(raw, dict):
+            continue
+        row = dict(raw)
+        if not _mark_curated_fixture(row):
+            continue
+        home = _league_search_key((row.get("homeTeam") or {}).get("name", ""))
+        away = _league_search_key((row.get("awayTeam") or {}).get("name", ""))
+        day = str(row.get("utcDate", ""))[:10]
+        key = (day, home, away, row.get("_curated_key"))
+        if key not in by_key:
+            by_key[key] = row
+        else:
+            existing = by_key[key]
+            # Keep API-Football IDs if either source produced the same event.
+            if row.get("_source") == "af" and existing.get("_source") != "af":
+                for k, v in existing.items():
+                    if k.startswith("_hl_") and v is not None:
+                        row.setdefault(k, v)
+                by_key[key] = row
+            else:
+                for k, v in row.items():
+                    if k.startswith("_af_") and v is not None:
+                        existing.setdefault(k, v)
+    rows = list(by_key.values())
+    rows.sort(key=lambda m: (m.get("_curated_order", 999), m.get("utcDate", ""),
+                             (m.get("homeTeam") or {}).get("name", "")))
+    return rows
+
+
 def get_matches_for_selection(af_key, sel_all_leagues, sel_af_id, sel_season_year,
                                sel_code, dt, lim, league_index=None,
                                league_name=None, country_name=None,
@@ -1655,23 +1829,30 @@ def get_matches_for_selection(af_key, sel_all_leagues, sel_af_id, sel_season_yea
 
     Dönen: (matches_normalized, source_label, hint_or_None, extra_meta_dict)
     """
-    if sel_all_leagues and (HIGHLIGHTLY_KEY or RAPIDAPI_KEY):
-        # Tüm ülkeleri tek sorgu akışında tara. Highlightly global günlük fikstürü,
-        # lig/ülke dropdown'ına bağlı olmadan maçları döndürür.
-        try:
-            hl_rows = highlightly_fixtures(
-                HIGHLIGHTLY_KEY or RAPIDAPI_KEY, dt, league_id=None,
-                _rapid_key=RAPIDAPI_KEY
-            )
-            hl_rows = [m for m in hl_rows if m.get("status") in ("SCHEDULED", "POSTPONED")]
-            hl_rows.sort(key=lambda m: (
-                _league_priority(m.get("_hl_league_name", ""), m.get("_hl_country", "")),
-                m.get("utcDate", ""),
-            ))
-            if hl_rows:
-                return hl_rows[:lim], "TÜM LİGLER (Highlightly)", None, {}
-        except Exception:
-            pass
+    if sel_all_leagues:
+        # Tüm dünya ligleri değil: kullanıcının seçtiği kontrollü lig havuzu.
+        hl_rows, af_rows = [], []
+        if HIGHLIGHTLY_KEY or RAPIDAPI_KEY:
+            try:
+                hl_rows = highlightly_fixtures(
+                    HIGHLIGHTLY_KEY or RAPIDAPI_KEY, dt, league_id=None,
+                    _rapid_key=RAPIDAPI_KEY
+                )
+                hl_rows = [m for m in hl_rows if m.get("status") in ("SCHEDULED", "POSTPONED")]
+            except Exception:
+                hl_rows = []
+        if af_key:
+            try:
+                raw_all = af_fixtures_by_date(af_key, dt)
+                raw_all = [fx for fx in raw_all
+                           if (fx.get("fixture", {}) or {}).get("status", {}).get("short")
+                           in ("NS", "TBD", "PST")]
+                af_rows = [af_normalize_fixture(fx) for fx in raw_all]
+            except Exception:
+                af_rows = []
+        curated_rows = _merge_curated_fixture_rows(af_rows, hl_rows)
+        if curated_rows:
+            return curated_rows[:lim], "ÖNCELİKLİ LİGLER (API-Football + Highlightly)", None, {}
 
     if af_key:
         if sel_all_leagues:
@@ -1679,15 +1860,11 @@ def get_matches_for_selection(af_key, sel_all_leagues, sel_af_id, sel_season_yea
             raw = [fx for fx in raw
                    if (fx.get("fixture", {}) or {}).get("status", {}).get("short")
                    in ("NS", "TBD", "PST")]
-            dq_by_id = {l["league_id"]: l["data_quality"] for l in (league_index or [])}
-            raw.sort(key=lambda fx: (
-                _league_priority((fx.get("league", {}) or {}).get("name", ""),
-                                 (fx.get("league", {}) or {}).get("country", "")),
-                -dq_by_id.get((fx.get("league", {}) or {}).get("id"), 0),
-                (fx.get("fixture", {}) or {}).get("date", ""),
-            ))
-            if raw:
-                return [af_normalize_fixture(fx) for fx in raw[:lim]], "TÜM LİGLER (API-Football)", None, {}
+            af_only_curated = _merge_curated_fixture_rows(
+                [af_normalize_fixture(fx) for fx in raw], []
+            )
+            if af_only_curated:
+                return af_only_curated[:lim], "ÖNCELİKLİ LİGLER (API-Football)", None, {}
         elif sel_af_id:
             raw = af_fixtures_by_date(af_key, dt, league_id=sel_af_id, season=sel_season_year)
             raw = [fx for fx in raw
@@ -1716,10 +1893,13 @@ def get_matches_for_selection(af_key, sel_all_leagues, sel_af_id, sel_season_yea
             hl_rows = highlightly_fixtures(HIGHLIGHTLY_KEY or RAPIDAPI_KEY, dt,
                                              league_id=highlightly_id,
                                              _rapid_key=RAPIDAPI_KEY)
-            if not sel_all_leagues:
+            if sel_all_leagues:
+                hl_rows = [m for m in hl_rows if m.get("status") in ("SCHEDULED", "POSTPONED")]
+                hl_rows = _merge_curated_fixture_rows([], hl_rows)
+            else:
                 hl_rows = [m for m in hl_rows if m.get("_hl_league_id") == highlightly_id]
             if hl_rows:
-                return hl_rows[:lim], ("TÜM LİGLER (Highlightly)" if sel_all_leagues else "Highlightly"), None, {}
+                return hl_rows[:lim], ("ÖNCELİKLİ LİGLER (Highlightly)" if sel_all_leagues else "Highlightly"), None, {}
         except Exception:
             pass
 
@@ -1924,8 +2104,8 @@ with st.sidebar:
     )
 
     # ══════ TÜM LİGLERİ TEK LİSTEDE GÖSTER ══════
-    st.markdown("### 🌍 Tüm Ligler · İlk Yarı / Maç Sonu Analizi")
-    st.caption("Ülke seçmek zorunda değilsin. Varsayılan seçim tüm ülkelerin maçlarını tarar; istersen aynı arama kutusundan herhangi bir ligi seçebilirsin.")
+    st.markdown("### 🎯 İddaa Odaklı Lig Havuzu · İlk Yarı / Maç Sonu Analizi")
+    st.caption("Yalnızca aşağıdaki hedef ligler taranır. Ana ligler önce, 2. ve 3. ligler sonra gelir. Ülke/lig arayabilir veya tek seçimle hedef liglerin tamamını birlikte tarayabilirsin.")
 
     league_index = []
     _af_league_rows = []
@@ -1936,10 +2116,11 @@ with st.sidebar:
         _hl_league_rows = highlightly_fetch_all_leagues(HIGHLIGHTLY_KEY or RAPIDAPI_KEY, RAPIDAPI_KEY)
     if _af_league_rows:
         league_index = build_league_index(_af_league_rows)
-    if _af_league_rows or _hl_league_rows or API_NINJAS_KEY:
-        league_index = merge_league_providers(league_index, _hl_league_rows)
+    # Her zaman yalnızca tanımlı hedef lig kataloğunu göster; sağlayıcıda bulunmayan
+    # kayıtlar Sofascore isim aramasıyla seçilebilir durumda tutulur.
+    league_index = merge_league_providers(league_index, _hl_league_rows)
 
-    ALL_LEAGUES_LABEL = "🌍 TÜM LİGLER — tüm ülkeler ve organizasyonlar"
+    ALL_LEAGUES_LABEL = "🎯 TÜM HEDEF LİGLER — yalnızca seçtiğim ligler"
     sel_league_obj = None
     sel_season_year = None
     sel_code = None
@@ -1969,7 +2150,7 @@ with st.sidebar:
     else:
         search_q = st.text_input(
             "🔎 Tüm liglerde ara",
-            placeholder="Lig veya ülke yaz: İngiltere, İspanya, Süper Lig, Ekstraklasa...",
+            placeholder="Hedef lig ara: Süper Lig, 1. Lig, Premier League, Bundesliga, LaLiga...",
             key="global_league_search",
         )
         q_norm = _league_search_key(search_q)
@@ -1995,14 +2176,12 @@ with st.sidebar:
         )]
         filtered_leagues.sort(key=lambda l: (
             int(l.get("priority", 2)),
-            -float(l.get("data_quality") or 0),
-            _league_search_key(l.get("country", "")),
-            _league_search_key(l.get("league_name", "")),
+            int(l.get("curated_order", 999)),
         ))
 
         def _league_option_text(lg):
             flag = lg.get("country_flag") or "🏳️"
-            tier = {0: "ANA LİG", 1: "2. LİG", 2: "DİĞER LİG", 3: "KUPA", 4: "KADINLAR"}.get(int(lg.get("priority", 2)), "LİG")
+            tier = {0: "ANA LİG", 1: "2. LİG / ALT LİG", 2: "3. LİG", 3: "KUPA", 4: "KADINLAR"}.get(int(lg.get("priority", 2)), "LİG")
             quality = f" · AF %{float(lg.get('data_quality') or 0):.0f}" if lg.get("af_id") else ""
             return f"{flag} {lg.get('league_name', 'Bilinmeyen Lig')} — {lg.get('country', 'Bilinmeyen ülke')} · {tier}{quality}"
 
@@ -2021,7 +2200,7 @@ with st.sidebar:
         sel_all_leagues = selected_option == ALL_LEAGUES_LABEL
         if sel_all_leagues:
             sel_label = "🌍 Tüm Ligler"
-            st.info("Tüm ülkeler birlikte taranır. Analiz sonuçlarında her maç için maç sonu 1-X-2, gol alt/üst, KG Var/Yok, ilk yarı alt/üst ve İY/MS kombinasyonları hesaplanır.")
+            st.info("Belirlediğin liglerdeki maçlar birlikte taranır; gereksiz ligler dahil edilmez. Her maçta MS skorları, İY skor dağılımı ve 9 İY/MS kombinasyonunun olasılığı hesaplanır. Gerçek İY/MS oranı varsa ayrıca gösterilir.")
         else:
             selected_index = league_option_labels.index(selected_option)
             sel_league_obj = filtered_leagues[selected_index]
@@ -2061,11 +2240,9 @@ with st.sidebar:
         sel_ninjas_code = None
         sel_is_cup = False
 
-    st.caption("⚠️ API-Football ücretsiz plan günde 100 istek — 'Maçları Çek' "
-               "tek tıkla ~ (1 + 2×MaksMaç + MaksMaç + 2) istek harcar. "
-               "MaksMaç'ı düşük tutmazsan günlük kota hızla biter.")
+    st.caption("⚠️ API istek kotası sağlayıcı planına bağlıdır. Hedef liglerin tamamını birlikte analiz etmek çok sayıda takım-formu ve H2H sorgusu oluşturabilir; gerekirse Maks Maç sayısını düşür.")
     sel_date  = st.date_input("Tarih", value=date.today())
-    max_match = st.slider("Maks Maç", 1, 30, 15, help="Tüm ligler modunda ana ligler önce gelir. Sayıyı artırmak daha çok maçı kapsar ancak analiz süresini ve API isteklerini artırır.")
+    max_match = st.slider("Maks Maç", 1, 250, 250, help="Hedef liglerin seçilen tarihte bulunan maçlarını mümkün olduğunca tamamını analiz eder. Çok yüksek sayı analiz süresini ve API isteklerini artırır.")
     n_form    = st.slider("Form Maç Sayısı", 5, 15, 10)
     n_h2h     = st.slider("H2H Maç Sayısı", 4, 10, 6)
     groq_model = st.selectbox(
@@ -3277,12 +3454,13 @@ def get_af_odds(af_key, fixture_id):
     }
 
 def get_match_odds(sel_code, odds_api_key, hn, an, auto_odds,
-                   match_date=None, af_key=None):
+                   match_date=None, af_key=None, league_name=None, country_name=None):
     if not auto_odds:
         return None
 
     if odds_api_key and odds_api_key.strip():
-        result = get_odds_api_odds(odds_api_key, sel_code, hn, an, match_date)
+        result = get_odds_api_odds(odds_api_key, sel_code, hn, an, match_date,
+                                    sport_key_override=_oddsapi_sport_for_competition(league_name, country_name))
         if result:
             return result
 
@@ -3343,6 +3521,31 @@ FD_TO_ODDSAPI_SPORT = {
     "ECL": "soccer_uefa_europa_conference_league",
     "BSA": "soccer_brazil_campeonato",
 }
+
+# Sport keys documented by The Odds API for the requested competitions.
+_ODDS_API_CURATED_SPORTS = {
+    "tr_superlig":"soccer_turkey_super_league",
+    "eng_premier":"soccer_epl", "eng_championship":"soccer_efl_champ",
+    "eng_leagueone":"soccer_england_league1", "eng_leaguetwo":"soccer_england_league2",
+    "uefa_cl":"soccer_uefa_champs_league",
+    "fr_ligue1":"soccer_france_ligue_one", "fr_ligue2":"soccer_france_ligue_two",
+    "es_laliga":"soccer_spain_la_liga", "es_laliga2":"soccer_spain_segunda_division",
+    "it_seriea":"soccer_italy_serie_a", "it_serieb":"soccer_italy_serie_b",
+    "de_bundesliga":"soccer_germany_bundesliga", "de_bundesliga2":"soccer_germany_bundesliga2",
+    "de_3liga":"soccer_germany_liga3",
+    "nl_eredivisie":"soccer_netherlands_eredivisie",
+    "be_proleague":"soccer_belgium_first_div",
+    "sco_premiership":"soccer_spl", "at_bundesliga":"soccer_austria_bundesliga",
+    "dk_superliga":"soccer_denmark_superliga", "ch_superleague":"soccer_switzerland_superleague",
+    "no_eliteserien":"soccer_norway_eliteserien", "pl_ekstraklasa":"soccer_poland_ekstraklasa",
+    "gr_superleague":"soccer_greece_super_league", "ru_premier":"soccer_russia_premier_league",
+    "au_aleague":"soccer_australia_aleague", "jp_j1":"soccer_japan_j_league",
+    "kr_kleague1":"soccer_korea_kleague1", "cn_superleague":"soccer_china_superleague",
+}
+
+def _oddsapi_sport_for_competition(league_name, country_name=""):
+    spec = _curated_spec_for_league(league_name, country_name)
+    return _ODDS_API_CURATED_SPORTS.get(spec["key"]) if spec else None
 
 @st.cache_data(ttl=60, show_spinner=False)
 def fetch_live_odds_api(api_key, sport_key):
@@ -3442,14 +3645,14 @@ def _odds_consensus_from_books(book_prob_rows):
     return out
 
 
-def get_odds_api_odds(api_key, sel_code, hn, an, match_date):
+def get_odds_api_odds(api_key, sel_code, hn, an, match_date, sport_key_override=None):
     """Return best available 1X2/totals prices plus a separate multi-book consensus.
 
     Prices are best-of-listed-bookmakers; the consensus probability is calculated
     separately from each bookmaker's own margin-removed 1X2 market. They must not
     be confused: best price is for EV evaluation, consensus is the market baseline.
     """
-    sport_key = FD_TO_ODDSAPI_SPORT.get(sel_code)
+    sport_key = sport_key_override or FD_TO_ODDSAPI_SPORT.get(sel_code)
     if not sport_key:
         return None
 
@@ -6959,11 +7162,11 @@ if fetch_btn:
             highlightly_id=(sel_highlightly_id if not sel_all_leagues else None),
             ninjas_code=(sel_ninjas_code if not sel_all_leagues else None)
         )
-    if _match_source.startswith("TÜM LİGLER (Highlightly)") or _match_source.startswith("Highlightly"):
+    if "Highlightly" in _match_source and "API-Football" not in _match_source:
         _source = "highlightly"
     elif _match_source.startswith("API Ninjas"):
         _source = "api_ninjas"
-    elif _match_source.startswith("API-Football") or _match_source.startswith("TÜM LİGLER (API-Football)"):
+    elif "API-Football" in _match_source:
         _source = "af"
     elif _match_source.startswith("Sofascore"):
         _source = "sofa"
@@ -6997,10 +7200,11 @@ if fetch_btn:
         hn=m["homeTeam"]["name"]
         an=m["awayTeam"]["name"]
         bar.progress(i/len(matches),text=f"({i+1}/{len(matches)}) {hn} – {an}")
-        hf=parse_form(get_team_matches_dispatch(AF_KEY_DEFAULT, hid, n_form, _source), hid)
-        af=parse_form(get_team_matches_dispatch(AF_KEY_DEFAULT, aid, n_form, _source), aid)
+        _match_data_source = m.get("_source") or _source
+        hf=parse_form(get_team_matches_dispatch(AF_KEY_DEFAULT, hid, n_form, _match_data_source), hid)
+        af=parse_form(get_team_matches_dispatch(AF_KEY_DEFAULT, aid, n_form, _match_data_source), aid)
         time.sleep(0.3)
-        h2h=parse_h2h(get_h2h_dispatch(AF_KEY_DEFAULT, _source, hid, aid, mid, n_h2h), hid)
+        h2h=parse_h2h(get_h2h_dispatch(AF_KEY_DEFAULT, _match_data_source, hid, aid, mid, n_h2h), hid)
         time.sleep(0.3)
         # Madde: "asla sahte kesinlik üretme" — form verisi gerçekten boşsa
         # (API limiti/hata) bunu sessizce 1.2 varsayılan xG'ye gömüp her
@@ -7050,18 +7254,25 @@ if fetch_btn:
                     ms_mat = ht_mat = {}
                     stats = {"model_available": False, "coverage_pct": 0.0}
                     top_ms = top_ht = []
+        _match_league_name = (m.get("_curated_league_name") or m.get("_hl_league_name")
+                              or m.get("_af_league_name") or sel_label)
+        _match_country = (m.get("_curated_country") or m.get("_hl_country")
+                          or m.get("_af_country") or (sel_league_obj["country"] if sel_league_obj else ""))
         if auto_odds:
             _match_date = m.get("utcDate","")[:10]
             matched_odds = get_match_odds(
                 sel_code, odds_api_key, hn, an, auto_odds,
                 match_date=_match_date,
-                af_key=apifootball_key
+                af_key=apifootball_key,
+                league_name=_match_league_name,
+                country_name=_match_country,
             )
             # Additional HT/FT and correct-score markets are one-event calls and
             # are optional to control quota consumption.
             if (fetch_special_markets and odds_api_key and matched_odds
                     and matched_odds.get("event_id")):
-                _special_sport = FD_TO_ODDSAPI_SPORT.get(sel_code)
+                _special_sport = (FD_TO_ODDSAPI_SPORT.get(sel_code)
+                                  or _oddsapi_sport_for_competition(_match_league_name, _match_country))
                 special_odds = fetch_odds_api_special_markets(
                     odds_api_key, _special_sport, matched_odds.get("event_id")
                 )
@@ -7104,8 +7315,8 @@ if fetch_btn:
                                odds_analysis=oa)
                   if not _form_missing else "")
 
-        _m_league_name = m.get("_af_league_name") or sel_label
-        _m_country     = m.get("_af_country") or (sel_league_obj["country"] if sel_league_obj else "")
+        _m_league_name = _match_league_name
+        _m_country     = _match_country
         _m_season      = m.get("_af_season") or sel_season_year
         _m_dq = (sel_league_obj["data_quality"] if sel_league_obj else
                  next((l["data_quality"] for l in league_index
