@@ -68,16 +68,17 @@ _SECRET_STATUS = {}
 _EMBEDDED_KEY_FALLBACKS = {
     # Not: Bu anahtarlar kaynak kodunda açıkça görünür. Depoyu/paylaşımı özel tutun.
     # API-Football hesabı askıya alınmışsa bu anahtar otomatik olarak atlanır.
-    # Güvenlik: anahtarları kaynak koda yazmayın; Streamlit Secrets / ortam değişkeni kullanın.
-    "AF_KEY": "",
-    "FD_KEY": "",
-    "GROQ_KEY": "",
-    "ODDS_API_KEY": "",
-    "API_NINJAS_KEY": "",
-    "HIGHLIGHTLY_KEY": "",
+    "AF_KEY": "b30caea6f2a4c305ff317308de0b917d",
+    "FD_KEY": "5cc88bf0dbac4fb699482886eb4c2270",
+    # Kullanıcının sağladığı org_ değeri Groq API anahtarı değil, organizasyon kimliğidir.
+    # Kod bu değeri güvenli biçimde algılar ve Groq çağrılarında kullanmaz.
+    "GROQ_KEY": "org_01m8ph35nnexcvq7h6g9bqtwae",
+    "ODDS_API_KEY": "de214473cadeb7c7589026555786d8d9",
+    "API_NINJAS_KEY": "eUYzQmwZn50DuC1bkOAOWcca4dTJrAciSvLKBgi8",
+    "HIGHLIGHTLY_KEY": "a315cfc1-a927-4e2d-ab92-599d718813bb",
+    # Ayrı bir RapidAPI anahtarı verilmediği için boş bırakıldı.
     "RAPIDAPI_KEY": "",
 }
-
 
 
 def _is_placeholder_secret(value):
@@ -5945,7 +5946,7 @@ def score_probability(score_rows, home_goals, away_goals):
     return 0.0
 
 
-def build_surprise_scenarios(top_ms, top_ht, stats):
+def build_surprise_scenarios(top_ms, top_ht, stats, limit=3):
     """Rank special and high-goal scenarios by calculated model probability."""
     candidates = []
     spec = [
@@ -5977,7 +5978,7 @@ def build_surprise_scenarios(top_ms, top_ht, stats):
     for c in candidates:
         if c["label"] not in unique or c["pct"] > unique[c["label"]]["pct"]:
             unique[c["label"]] = c
-    return sorted(unique.values(), key=lambda c: -c["pct"])[:3]
+    return sorted(unique.values(), key=lambda c: -c["pct"])[:limit]
 
 
 def render_special_market_panel(score_model, special_odds):
@@ -7781,184 +7782,213 @@ if st.session_state.matches and st.session_state.mdata:
     st.divider()
 
 # ══════════════════════════════════════════════════════════════════
+# OTOMATİK KUPONLAR — Sürpriz Sistem, Banko ve 6+ Gol
+# ══════════════════════════════════════════════════════════════════
+SURPRISE_MIN_PCT = 4.0      # Sürpriz seçimin kupona girmesi için en düşük olasılık
+SURPRISE_MAX_MATCHES = 12   # Sürpriz sistem kuponundaki en fazla maç sayısı
+_SURPRISE_TYPES = {
+    "İY skorları (2-1, 1-2, 2-2)": "İY",
+    "İY/MS dönüş (1/2, 2/1)": "İY/MS",
+    "Yüksek gollü MS skorları (4+ gol)": "MS",
+}
 
-# ══════════════════════════════════════════════════════════════════
-# OTOMATİK KUPON OLUŞTURUCU — SÜRPRİZ / BANKO / 6+ GOL
-# Kuponlar yalnızca mevcut maç verilerinden üretilir; eksik veri uydurulmaz.
-# ══════════════════════════════════════════════════════════════════
-def _coupon_pct(value):
+
+def _coupon_is_upcoming(match):
+    """Maç henüz başlamamışsa True döner."""
+    import datetime as _dt
+    if match.get("status") in ("FINISHED", "IN_PLAY", "PAUSED", "CANCELLED",
+                               "SUSPENDED", "POSTPONED"):
+        return False
     try:
-        value = float(value)
-        return value if math.isfinite(value) and 0.0 <= value <= 100.0 else 0.0
-    except (TypeError, ValueError, OverflowError):
-        return 0.0
+        start = _dt.datetime.fromisoformat(str(match.get("utcDate", "")).replace("Z", "+00:00"))
+    except ValueError:
+        return True  # Saat bilgisi okunamazsa durum alanına güven
+    if start.tzinfo is None:
+        start = start.replace(tzinfo=_dt.timezone.utc)
+    return start > _dt.datetime.now(_dt.timezone.utc)
 
 
-def _build_coupon_pools(match_data):
-    surprise_pool, banko_pool, sixplus_pool = [], [], []
-
-    for match_id, data in (match_data or {}).items():
-        match = data.get("match") or {}
-        home = (match.get("homeTeam") or {}).get("name", "Ev Sahibi")
-        away = (match.get("awayTeam") or {}).get("name", "Deplasman")
-        match_name = f"{home} — {away}"
-        stats = data.get("stats") or {}
-
-        # Veri/form eksik maçlar hiçbir kupona alınmaz.
-        if data.get("form_missing") or not stats.get("model_available", False):
+def _coupon_pool(mdata, only_upcoming=True):
+    """Kupona girebilecek (gerçek form verisiyle modellenmiş) maçlar."""
+    pool = []
+    for d in mdata.values():
+        match = d.get("match", {})
+        if d.get("form_missing") or not d.get("stats", {}).get("model_available", False):
             continue
-
-        # BANKO: Mevcut sistemin sıkı GÜÇLÜ kriterini sağlayan en iyi market.
-        try:
-            ranked = build_confidence_ranked_picks(
-                stats, data.get("odds_analysis"), data.get("hf", {}),
-                data.get("af", {}), data.get("h2h", {}),
-                home, away, pattern_data=data.get("pattern_data")
-            )
-        except Exception:
-            ranked = []
-
-        strong = [p for p in ranked if p.get("label") == "GÜÇLÜ"]
-        if strong:
-            pick = max(strong, key=lambda p: _coupon_pct(p.get("pct")))
-            banko_pool.append({
-                "Maç": match_name,
-                "Seçim": pick.get("market", "—"),
-                "Olasılık": _coupon_pct(p.get("pct")),
-                "Gerekçe": "Sistem BANKO kriterleri: yüksek model olasılığı, form/kapsam ve gerçek oran avantajı.",
-                "_mid": match_id,
-            })
-
-        # 6+ GOL: Modelin toplam 6 veya daha fazla gol olasılığı.
-        six_pct = _coupon_pct(stats.get("u6", 0))
-        if six_pct > 0:
-            sixplus_pool.append({
-                "Maç": match_name,
-                "Seçim": "6+ GOL",
-                "Olasılık": six_pct,
-                "Gerekçe": "Poisson/skor dağılımından hesaplanan 6 veya daha fazla gol olasılığı.",
-                "_mid": match_id,
-            })
-
-        # SÜRPRİZ: yüksek varyanslı skor/dönüş senaryoları.
-        # Her maçtan yalnızca en yüksek olasılıklı uygun senaryo alınır.
-        surprise_candidates = []
-        for (hg, ag), pct in (data.get("top_ms") or []):
-            pct = _coupon_pct(pct)
-            if hg + ag >= 4 and pct >= 4.0:
-                surprise_candidates.append({
-                    "Seçim": f"MS {hg}-{ag}",
-                    "Olasılık": pct,
-                    "Gerekçe": "Yüksek toplam gollü skor senaryosu.",
-                })
-
-        top_ht = data.get("top_ht") or []
-        for hg, ag, label in ((2, 1, "İY 2-1"), (1, 2, "İY 1-2"), (2, 2, "İY 2-2")):
-            pct = _coupon_pct(score_probability(top_ht, hg, ag))
-            if pct >= 4.0:
-                surprise_candidates.append({
-                    "Seçim": label, "Olasılık": pct,
-                    "Gerekçe": "İlk yarı yüksek varyanslı skor senaryosu.",
-                })
-
-        combo_pct = dict(stats.get("combos", [])) if stats.get("combos") else {}
-        for combo, label in (("1/2", "İY/MS 1/2"), ("2/1", "İY/MS 2/1")):
-            pct = _coupon_pct(combo_pct.get(combo, 0))
-            if pct >= 4.0:
-                surprise_candidates.append({
-                    "Seçim": label, "Olasılık": pct,
-                    "Gerekçe": "İlk yarı/maç sonu geri dönüş senaryosu.",
-                })
-
-        if surprise_candidates:
-            best_surprise = max(surprise_candidates, key=lambda x: x["Olasılık"])
-            surprise_pool.append({
-                "Maç": match_name,
-                **best_surprise,
-                "_mid": match_id,
-            })
-
-    surprise_pool.sort(key=lambda x: x["Olasılık"], reverse=True)
-    banko_pool.sort(key=lambda x: x["Olasılık"], reverse=True)
-    sixplus_pool.sort(key=lambda x: x["Olasılık"], reverse=True)
-    return surprise_pool[:12], banko_pool, sixplus_pool
+        if only_upcoming and not _coupon_is_upcoming(match):
+            continue
+        home = match["homeTeam"]["name"]
+        away = match["awayTeam"]["name"]
+        pool.append((f"{home} — {away}", home, away, d))
+    return pool
 
 
-def _render_coupon_table(title, picks, description, empty_message):
-    st.markdown(f"#### {title}")
-    st.caption(description)
-    if not picks:
-        st.info(empty_message)
+def build_surprise_coupon(pool, periods, min_pct=SURPRISE_MIN_PCT,
+                          max_matches=SURPRISE_MAX_MATCHES):
+    """Her maçtan en yüksek olasılıklı sürprizi al, en iyi maçları sırala."""
+    picks = []
+    for name, _home, _away, d in pool:
+        scenarios = build_surprise_scenarios(
+            d.get("top_ms", []), d.get("top_ht", []), d.get("stats", {}), limit=None)
+        valid = [c for c in scenarios if c["period"] in periods and c["pct"] >= min_pct]
+        if valid:
+            best = max(valid, key=lambda c: c["pct"])
+            picks.append({"match": name, "pick": best["label"], "pct": float(best["pct"])})
+    picks.sort(key=lambda p: -p["pct"])
+    return picks[:max_matches]
+
+
+def build_banko_coupon(pool, size, allow_fill=True, allow_double_chance=True):
+    """Önce gerçek BANKO kriterini geçenler; istenirse en yüksek olasılıkla tamamla."""
+    picks = []
+    for name, home, away, d in pool:
+        ranked = build_confidence_ranked_picks(
+            d.get("stats", {}), d.get("odds_analysis"), d.get("hf", {}), d.get("af", {}),
+            d.get("h2h", {}), home, away, pattern_data=d.get("pattern_data"))
+        if not allow_double_chance:
+            ranked = [p for p in ranked if not p["market"].startswith("Çifte Şans")]
+        if not allow_fill:
+            ranked = [p for p in ranked if p["label"] == "GÜÇLÜ"]
+        if ranked:
+            best = ranked[0]  # Liste: önce GÜÇLÜ, sonra olasılığa göre sıralı
+            picks.append({"match": name, "pick": best["market"], "pct": float(best["pct"]),
+                          "strong": best["label"] == "GÜÇLÜ", "odds": best.get("odds")})
+    picks.sort(key=lambda p: (not p["strong"], -p["pct"]))
+    return picks[:size]
+
+
+def build_six_plus_coupon(pool, size):
+    """6+ gol olasılığı en yüksek maçlar."""
+    picks = [{"match": name, "pick": "6+ Gol", "pct": float(d["stats"].get("u6", 0.0))}
+             for name, _home, _away, d in pool]
+    picks = [p for p in picks if p["pct"] > 0]
+    picks.sort(key=lambda p: -p["pct"])
+    return picks[:size]
+
+
+def _hit_distribution(pcts):
+    """dist[k] = tam k seçimin tutma olasılığı (maçlar bağımsız varsayılır)."""
+    dist = [1.0]
+    for pct in pcts:
+        p = max(0.0, min(1.0, pct / 100.0))
+        new = [0.0] * (len(dist) + 1)
+        for k, value in enumerate(dist):
+            new[k] += value * (1.0 - p)
+            new[k + 1] += value * p
+        dist = new
+    return dist
+
+
+def _coupon_table(picks):
+    rows = []
+    for i, p in enumerate(picks, 1):
+        row = {"#": i, "Maç": p["match"], "Seçim": p["pick"], "Olasılık %": round(p["pct"], 2)}
+        if "strong" in p:
+            row["Tür"] = "🟢 Banko" if p["strong"] else "🟡 Model favorisi"
+            row["Oran"] = f"{p['odds']:.2f}" if p.get("odds") else "—"
+        rows.append(row)
+    st.dataframe(pd.DataFrame(rows), use_container_width=True, hide_index=True)
+
+
+def _coupon_text(title, picks):
+    lines = [title] + [f"{i}. {p['match']} | {p['pick']} | %{p['pct']:.2f}"
+                       for i, p in enumerate(picks, 1)]
+    return "\n".join(lines)
+
+
+def _combined_caption(picks):
+    combined = math.prod(p["pct"] / 100.0 for p in picks) * 100.0
+    st.caption(f"Kuponun tamamının tutma olasılığı (model tahmini): %{combined:.4g}")
+
+
+def render_coupon_section(mdata):
+    st.markdown("### 🧾 Otomatik Kuponlar")
+    only_upcoming = st.checkbox("Sadece başlamamış maçları al", value=True, key="cp_upcoming")
+    pool = _coupon_pool(mdata, only_upcoming)
+    if not pool:
+        st.info("Kupona uygun maç yok. Maçların form verisi eksik olabilir ya da hepsi başlamış olabilir.")
         return
-    visible = [{
-        "Maç": p["Maç"],
-        "Tercih": p["Seçim"],
-        "Model olasılığı": f'%{p["Olasılık"]:.2f}',
-        "Not": p["Gerekçe"],
-    } for p in picks]
-    st.dataframe(pd.DataFrame(visible), use_container_width=True, hide_index=True)
-    st.caption(f'{len(picks)} maç seçildi · Seçimler model olasılığına göre yüksekten düşüğe sıralandı.')
+    st.caption(f"Kupona uygun maç sayısı: {len(pool)}")
+    tab_s, tab_b, tab_6 = st.tabs(["💣 Sürpriz Sistem", "🟢 Banko", "🔥 6+ Gol"])
+    texts = []
+
+    with tab_s:
+        chosen = st.multiselect("Sürpriz türleri", list(_SURPRISE_TYPES),
+                                default=list(_SURPRISE_TYPES), key="cp_types")
+        picks = build_surprise_coupon(pool, {_SURPRISE_TYPES[c] for c in chosen})
+        if not picks:
+            st.info(f"%{SURPRISE_MIN_PCT:.0f} ve üzeri sürpriz seçim bulunamadı.")
+        else:
+            st.markdown(f"**{len(picks)} maç** · her maçta en yüksek yüzdeli sürpriz "
+                        f"(en az %{SURPRISE_MIN_PCT:.0f}, en fazla {SURPRISE_MAX_MATCHES} maç)")
+            _coupon_table(picks)
+            texts.append(_coupon_text("SÜRPRİZ SİSTEM KUPONU", picks))
+            n = len(picks)
+            if n < 2:
+                st.warning("Sistem kuponu için en az 2 uygun maç gerekiyor.")
+            else:
+                options = list(range(2, n + 1))
+                default = [k for k in (2, 3) if k <= n]
+                # Maç sayısı değişince eski sistem seçimi geçersiz kalmasın
+                systems = st.multiselect("Sistem (kaçlı kombinasyonlar)", options,
+                                         default=default, key=f"cp_system_{n}")
+                stake = st.number_input("Kolon bedeli (TL)", min_value=1.0, value=10.0,
+                                        step=1.0, key="cp_stake")
+                if systems:
+                    systems = sorted(systems)
+                    columns = sum(math.comb(n, k) for k in systems)
+                    dist = _hit_distribution([p["pct"] for p in picks])
+                    chance = sum(dist[min(systems):]) * 100.0
+                    c1, c2, c3 = st.columns(3)
+                    c1.metric("Kolon sayısı", f"{columns:,}")
+                    c2.metric("Toplam bedel", f"{columns * stake:,.0f} TL")
+                    c3.metric("En az 1 kolon tutma", f"%{chance:.2f}")
+                    texts[-1] += (f"\nSistem: {', '.join(map(str, systems))} | "
+                                  f"Kolon: {columns} | Bedel: {columns * stake:.0f} TL")
+                    st.caption("Bir kolonun tutması kâr ettiğiniz anlamına gelmez; "
+                               "kazanç oranlara bağlıdır. Olasılıklar maçlar bağımsız sayılarak hesaplanır.")
+
+    with tab_b:
+        size = st.number_input("Banko kuponunda kaç maç olsun?", min_value=2,
+                               max_value=20, value=3, step=1, key="cp_banko_n")
+        fill = st.checkbox("Banko yetmezse en yüksek olasılıklı seçimlerle tamamla",
+                           value=True, key="cp_fill")
+        double = st.checkbox("Çifte şans seçimleri kullanılabilsin", value=True, key="cp_double")
+        picks = build_banko_coupon(pool, int(size), fill, double)
+        if len(picks) < 2:
+            st.info("En az 2 uygun seçim bulunamadığı için banko kuponu oluşturulmadı.")
+        else:
+            if len(picks) < size:
+                st.warning(f"{int(size)} maç istendi, {len(picks)} uygun maç bulundu.")
+            _coupon_table(picks)
+            _combined_caption(picks)
+            if not all(p["strong"] for p in picks):
+                st.caption("🟡 işaretli seçimler banko kriterini (gerçek oran + model avantajı) geçmiyor.")
+            texts.append(_coupon_text("BANKO KUPONU", picks))
+
+    with tab_6:
+        size = st.number_input("6+ kuponunda kaç maç olsun?", min_value=2,
+                               max_value=20, value=2, step=1, key="cp_six_n")
+        picks = build_six_plus_coupon(pool, int(size))
+        if len(picks) < 2:
+            st.info("6+ kuponu için en az 2 uygun maç gerekiyor.")
+        else:
+            if len(picks) < size:
+                st.warning(f"{int(size)} maç istendi, {len(picks)} uygun maç bulundu.")
+            _coupon_table(picks)
+            _combined_caption(picks)
+            texts.append(_coupon_text("6+ GOL KUPONU", picks))
+
+    if texts:
+        st.download_button("⬇️ Kuponları indir (.txt)", "\n\n".join(texts),
+                           file_name="kuponlar.txt", key="cp_download")
 
 
 if st.session_state.matches and st.session_state.mdata:
-    st.markdown("## 🎟️ Otomatik Kupon Merkezi")
-    st.caption(
-        "Kuponlar mevcut istatistiksel model sonuçlarından otomatik oluşturulur. "
-        "Olasılıklar garanti değildir; maç sonucu ve bahis riski içerir."
-    )
-
-    surprise_coupon, banko_pool, sixplus_pool = _build_coupon_pools(st.session_state.mdata)
-
-    _banko_col, _six_col = st.columns(2)
-    with _banko_col:
-        banko_count = st.number_input(
-            "Banko kuponu — maç sayısı", min_value=2, max_value=12,
-            value=3, step=1, key="auto_banko_count"
-        )
-    with _six_col:
-        six_count = st.number_input(
-            "6+ kuponu — maç sayısı", min_value=2, max_value=12,
-            value=3, step=1, key="auto_six_count"
-        )
-
-    tab_surprise, tab_banko, tab_six = st.tabs(
-        ["💣 Sürpriz Kuponu", "🔒 Banko Kuponu", "⚽ 6+ Gol Kuponu"]
-    )
-
-    with tab_surprise:
-        _render_coupon_table(
-            "💣 En yüksek olasılıklı sürprizler",
-            surprise_coupon[:12],
-            "Her maçtan en fazla bir seçim alınır. Minimum senaryo olasılığı %4, maksimum maç sayısı 12.",
-            "En az %4 olasılığa sahip uygun sürpriz senaryosu bulunamadı."
-        )
-        if surprise_coupon:
-            st.caption("Not: %4 altındaki sürpriz senaryolar kupona alınmaz.")
-
-    with tab_banko:
-        selected_banko = banko_pool[:int(banko_count)] if len(banko_pool) >= int(banko_count) else []
-        _render_coupon_table(
-            "🔒 Banko kuponu",
-            selected_banko,
-            f"İstenen maç sayısı: {int(banko_count)}. Yalnızca uygulamanın mevcut 'GÜÇLÜ' banko kriterlerini geçen seçimler kullanılır.",
-            f"Banko kriterlerini geçen maç sayısı {len(banko_pool)}. İstenen {int(banko_count)} maça ulaşılmadığı için eksik kupon oluşturulmadı."
-        )
-        if len(selected_banko) < int(banko_count) and banko_pool:
-            st.warning("Tam kupon için yeterli sayıda banko seçimi yok. Sistem zayıf seçimlerle kuponu tamamlamaz.")
-
-    with tab_six:
-        selected_six = sixplus_pool[:int(six_count)] if len(sixplus_pool) >= int(six_count) else []
-        _render_coupon_table(
-            "⚽ 6+ gol kuponu",
-            selected_six,
-            f"İstenen maç sayısı: {int(six_count)}. 6 veya daha fazla gol model olasılığı en yüksek maçlar seçilir.",
-            f"6+ gol olasılığı hesaplanmış maç sayısı {len(sixplus_pool)}. İstenen {int(six_count)} maça ulaşılmadığı için eksik kupon oluşturulmadı."
-        )
-        if len(selected_six) < int(six_count) and sixplus_pool:
-            st.warning("Tam kupon için yeterli sayıda maç yok. Sistem eksik kuponu tamamlamak için maç uydurmaz.")
-
+    render_coupon_section(st.session_state.mdata)
     st.divider()
 
+# ══════════════════════════════════════════════════════════════════
 # MAÇ LİSTESİ
 # ══════════════════════════════════════════════════════════════════
 if st.session_state.matches:
