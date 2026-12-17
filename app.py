@@ -66,17 +66,14 @@ _SECRET_STATUS = {}
 # API anahtarları kaynak koduna gömülmez. Streamlit Cloud → Manage app → Settings → Secrets
 # veya ortam değişkenleri üzerinden eklenmelidir. Sohbette/kodda açığa çıkan anahtarları yenileyin.
 _EMBEDDED_KEY_FALLBACKS = {
-    # Not: Bu anahtarlar kaynak kodunda açıkça görünür. Depoyu/paylaşımı özel tutun.
-    # API-Football hesabı askıya alınmışsa bu anahtar otomatik olarak atlanır.
-    "AF_KEY": "b30caea6f2a4c305ff317308de0b917d",
-    "FD_KEY": "5cc88bf0dbac4fb699482886eb4c2270",
-    # Kullanıcının sağladığı org_ değeri Groq API anahtarı değil, organizasyon kimliğidir.
-    # Kod bu değeri güvenli biçimde algılar ve Groq çağrılarında kullanmaz.
-    "GROQ_KEY": "org_01m8ph35nnexcvq7h6g9bqtwae",
-    "ODDS_API_KEY": "de214473cadeb7c7589026555786d8d9",
-    "API_NINJAS_KEY": "eUYzQmwZn50DuC1bkOAOWcca4dTJrAciSvLKBgi8",
-    "HIGHLIGHTLY_KEY": "a315cfc1-a927-4e2d-ab92-599d718813bb",
-    # Ayrı bir RapidAPI anahtarı verilmediği için boş bırakıldı.
+    # Güvenlik: API anahtarlarını kaynak koda yazmayın.
+    # Streamlit Cloud → Manage app → Settings → Secrets bölümünden tanımlayın.
+    "AF_KEY": "",
+    "FD_KEY": "",
+    "GROQ_KEY": "",
+    "ODDS_API_KEY": "",
+    "API_NINJAS_KEY": "",
+    "HIGHLIGHTLY_KEY": "",
     "RAPIDAPI_KEY": "",
 }
 
@@ -588,6 +585,7 @@ _AF_ID_TO_FDORG = {
 # Kullanıcının özellikle istediği üst ligler. API-Football V3 lig ID'leri.
 # Genel /leagues cevabında görünmeseler bile ID ile ayrıca sorgulanırlar.
 _PRIORITY_LEAGUES = {
+    848: {"name": "UEFA Conference League", "country": "World"},
     322: {"name": "Süper Lig", "country": "Turkey"},
     259: {"name": "Ekstraklasa", "country": "Poland"},
     119: {"name": "Superliga", "country": "Denmark"},
@@ -1092,6 +1090,7 @@ _CURATED_LEAGUE_SPECS = [
     {"key":"tr_superlig", "country":"Turkey", "country_aliases":["turkey","turkiye"], "name":"Trendyol Süper Lig", "aliases":["superlig","trendyolsuperlig","turkishsuperlig"], "tier":0},
     {"key":"eng_premier", "country":"England", "country_aliases":["england"], "name":"Premier League", "aliases":["premierleague","epl"], "tier":0},
     {"key":"uefa_cl", "country":"Europe", "country_aliases":["europe","uefa","world","international"], "name":"UEFA Champions League", "aliases":["uefachampionsleague","championsleague"], "tier":0},
+    {"key":"uefa_conference", "country":"Europe", "country_aliases":["europe","uefa","world","international"], "name":"UEFA Conference League", "aliases":["uefaconferenceleague","conferenceleague","uecl"], "tier":3},
     {"key":"fr_ligue1", "country":"France", "country_aliases":["france"], "name":"Ligue 1", "aliases":["ligue1","frenchligue1"], "tier":0},
     {"key":"es_laliga", "country":"Spain", "country_aliases":["spain","espana"], "name":"LaLiga", "aliases":["laliga","primera division","spanishprimera"], "tier":0},
     {"key":"it_seriea", "country":"Italy", "country_aliases":["italy","italia"], "name":"Serie A", "aliases":["seriea","italianseriea"], "tier":0},
@@ -1127,6 +1126,7 @@ _CURATED_LEAGUE_SPECS = [
 
 _CURATED_NINJAS_CODES = {
     "tr_superlig": "superlig", "eng_premier": "epl", "uefa_cl": "ucl",
+    "uefa_conference": "uecl",
     "fr_ligue1": "ligue1", "es_laliga": "laliga", "it_seriea": "seriea",
     "de_bundesliga": "bundesliga", "nl_eredivisie": "eredivisie",
     "be_proleague": "belgianproleague", "sco_premiership": "scottishpremiership",
@@ -1140,7 +1140,7 @@ _CURATED_NINJAS_CODES = {
 }
 
 _CURATED_FD_CODES = {
-    "eng_premier": "PL", "uefa_cl": "CL", "fr_ligue1": "FL1",
+    "eng_premier": "PL", "uefa_cl": "CL", "uefa_conference": "ECL", "fr_ligue1": "FL1",
     "es_laliga": "PD", "it_seriea": "SA", "de_bundesliga": "BL1",
     "nl_eredivisie": "DED", "be_proleague": "BSA",
 }
@@ -1156,7 +1156,7 @@ def _curated_spec_for_league(name, country=""):
         # A country-less fixture is accepted only for the unique UEFA Champions League name.
         if c and c not in country_keys:
             continue
-        if not c and spec["key"] != "uefa_cl":
+        if not c and spec["key"] not in ("uefa_cl", "uefa_conference"):
             continue
         aliases = {_league_search_key(x) for x in spec["aliases"]}
         # Exact normalized league-name matching is intentional: it prevents
@@ -1197,7 +1197,7 @@ def _build_curated_league_index(merged):
                 "provider": "auto", "logo": None, "country_code": "",
                 "country_flag": None, "data_quality": 0.0,
                 "current_season": date.today().year,
-                "all_seasons": [date.today().year], "type": "Cup" if spec["key"] == "uefa_cl" else "League",
+                "all_seasons": [date.today().year], "type": "Cup" if spec["key"] in ("uefa_cl", "uefa_conference") else "League",
             }
         item.update({
             "league_name": spec["name"], "country": spec["country"],
