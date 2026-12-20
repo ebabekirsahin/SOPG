@@ -594,8 +594,40 @@ API_NINJAS_BASE = "https://api.api-ninjas.com/v1"
 # Bu liste yalnızca istek durumu ve hata türlerini tutar; API anahtarları asla yazılmaz.
 _PROVIDER_DIAGNOSTICS = []
 
-# API Ninjas aylık kota hatası alındığında aynı oturumda tekrar istek gönderme.
+# Sağlayıcı kota/rate-limit hatalarında aynı oturumda tekrar tekrar istek gönderme.
 _NINJAS_QUOTA_EXHAUSTED = False
+_HL_RATE_LIMITED = False
+_FD_RATE_LIMITED = False
+
+def _session_flag(name, fallback=False):
+    try:
+        return bool(st.session_state.get(name, fallback))
+    except Exception:
+        return bool(fallback)
+
+def _hl_is_rate_limited():
+    return _session_flag("_highlightly_rate_limited", _HL_RATE_LIMITED)
+
+def _hl_mark_rate_limited(provider_name, detail=""):
+    global _HL_RATE_LIMITED
+    _HL_RATE_LIMITED = True
+    try:
+        st.session_state["_highlightly_rate_limited"] = True
+    except Exception:
+        pass
+    _record_provider_diagnostic(provider_name, "günlük istek limiti doldu — bu oturumda devre dışı", detail)
+
+def _fd_is_rate_limited():
+    return _session_flag("_fd_rate_limited", _FD_RATE_LIMITED)
+
+def _fd_mark_rate_limited(detail=""):
+    global _FD_RATE_LIMITED
+    _FD_RATE_LIMITED = True
+    try:
+        st.session_state["_fd_rate_limited"] = True
+    except Exception:
+        pass
+    _record_provider_diagnostic("football-data.org", "HTTP 429 — istek limiti doldu; bu oturumda devre dışı", detail)
 
 
 def _ninjas_is_quota_exhausted():
@@ -776,8 +808,10 @@ def _provider_headers(provider="highlightly"):
 def _hl_request(path, params=None, timeout=20):
     """Highlightly direct API → optional RapidAPI mirror; records safe diagnostics."""
     attempts = []
-    if HIGHLIGHTLY_KEY:
+    if HIGHLIGHTLY_KEY and not _hl_is_rate_limited():
         attempts.append(("Highlightly", HIGHLIGHTLY_BASE, _provider_headers("highlightly")))
+    elif HIGHLIGHTLY_KEY and _hl_is_rate_limited():
+        _record_provider_diagnostic("Highlightly", "günlük limit doldu — tekrar çağrılmadı")
     if RAPIDAPI_KEY:
         attempts.append(("Highlightly/RapidAPI", HIGHLIGHTLY_RAPID_BASE, _provider_headers("rapidapi")))
     first_empty_payload = {}
@@ -810,7 +844,10 @@ def _hl_request(path, params=None, timeout=20):
                 _record_provider_diagnostic(provider_name, "HTTP 200 / boş sonuç", plan_msg or path)
             else:
                 body = (response.text or "").replace("\n", " ")[:160]
-                _record_provider_diagnostic(provider_name, f"HTTP {response.status_code}", body)
+                if response.status_code == 429 and provider_name == "Highlightly":
+                    _hl_mark_rate_limited(provider_name, body)
+                else:
+                    _record_provider_diagnostic(provider_name, f"HTTP {response.status_code}", body)
         except requests.exceptions.Timeout:
             _record_provider_diagnostic(provider_name, "zaman aşımı")
         except requests.exceptions.RequestException as exc:
@@ -2154,11 +2191,38 @@ def get_matches_for_selection(af_key, sel_all_leagues, sel_af_id, sel_season_yea
             if ninja_rows: source_names.append("API Ninjas")
             return combined[:lim], "ÇOKLU KAYNAK: " + " + ".join(source_names), None, {}
 
+        # Tüm Ligler için football-data.org yedeği: tek HTTP isteğinde
+        # desteklenen küratörlü yarışmaları birlikte sorgula (free plan limitini korur).
+        if FD_KEY and not _fd_is_rate_limited():
+            fd_codes = list(dict.fromkeys(_CURATED_FD_CODES.values()))
+            try:
+                fd_payload = fd_get("/matches", {
+                    "competitions": ",".join(fd_codes),
+                    "dateFrom": dt,
+                    "dateTo": dt,
+                }, _retries=1)
+                fd_rows = fd_payload.get("matches", []) if isinstance(fd_payload, dict) else []
+                fd_rows = [m for m in fd_rows if isinstance(m, dict)]
+                # Kaynak şemasını olduğu gibi koru; maç analiz katmanı fdorg kaynağını tanıyor.
+                fd_rows.sort(key=lambda m: (m.get("utcDate", ""),
+                    (m.get("homeTeam") or {}).get("name", "")))
+                if fd_rows:
+                    _record_provider_diagnostic("football-data.org", "başarılı", f"{len(fd_rows)} maç · {len(fd_codes)} yarışma kodu tek istekte")
+                    return fd_rows[:lim], "football-data.org", None, {}
+                _record_provider_diagnostic("football-data.org", "boş sonuç", f"Tarih: {dt}; yarışmalar: {','.join(fd_codes)}")
+            except Exception as exc:
+                _record_provider_diagnostic("football-data.org", type(exc).__name__)
+        elif not FD_KEY:
+            _record_provider_diagnostic("football-data.org", "anahtar bulunamadı — FD_KEY gerekli")
+        else:
+            _record_provider_diagnostic("football-data.org", "istek limiti doldu — bu oturumda atlandı")
+
         hint = (
             "Seçili tarih için hedef liglerden maç alınamadı. Bu, mutlaka o gün maç olmadığı anlamına gelmez.\n"
             + _provider_diagnostic_text()
             + "\n\nAPI-Football hesabı askıya alınmışsa kod bu kaynağı tekrar tekrar çağırmaz; "
-              "Highlightly bağımsız denenir; API Ninjas aylık kotası dolduysa aynı oturumda tekrar çağrılmaz."
+              "Highlightly günlük limiti dolduğunda aynı oturumda tekrar çağrılmaz; API Ninjas aylık kotası dolduğunda devre dışı kalır. "
+              "Tüm Ligler için football-data.org tek istekte yedek olarak denenir (FD_KEY gereklidir)."
         )
         return [], "Kaynaklardan sonuç alınamadı", hint, {}
 
@@ -2377,7 +2441,13 @@ with st.sidebar:
     ]
     st.caption("Etkin anahtarlar: " + (" · ".join(_active_providers) if _active_providers else "Hiçbiri algılanmadı"))
     if not FD_KEY:
-        st.info("football-data.org anahtarı (FD_KEY) tanımlı değil. Bu kaynak atlanır; diğer maç kaynakları çalışmaya devam eder.")
+        st.info("football-data.org anahtarı gerekli. Ücretsiz hesabından aldığın tokenı aşağıya girerek yedek kaynağı etkinleştirebilirsin.")
+    _fd_token_input = st.text_input(
+        "football-data.org API Token", value=FD_KEY or "", type="password",
+        placeholder="X-Auth-Token", help="football-data.org hesabındaki API token. Yalnızca uygulama oturumunda kullanılır."
+    )
+    if _fd_token_input.strip():
+        FD_KEY = _fd_token_input.strip()
     if not GROQ_KEY:
         st.info("Groq anahtarı (GROQ_KEY) tanımlı değil. AI metin analizi devre dışıdır; istatistiksel/Poisson hesaplamaları çalışmaya devam eder.")
     if _GROQ_KEY_IS_ORG_ID:
@@ -2617,7 +2687,7 @@ BASE = "https://api.football-data.org/v4"
 
 def fd_get(path, params=None, _retries=3):
     # football-data.org opsiyonel kaynaktır; anahtar yoksa hızlıca boş yanıt ver.
-    if not FD_KEY:
+    if not FD_KEY or _fd_is_rate_limited():
         return {}
     headers = {"X-Auth-Token": FD_KEY}
     url     = f"{BASE}{path}"
@@ -2627,13 +2697,9 @@ def fd_get(path, params=None, _retries=3):
                              params=params or {},
                              timeout=(8, 30))
             if r.status_code == 429:
-                wait = 66 if attempt == 0 else 10
-                ph = st.empty()
-                for i in range(wait, 0, -1):
-                    ph.warning(f"⏳ Rate limit — {i}sn bekleniyor...")
-                    time.sleep(1)
-                ph.empty()
-                continue
+                body = (r.text or "").replace("\n", " ")[:160]
+                _fd_mark_rate_limited(body)
+                return {}
             if r.status_code == 200:
                 if debug: st.caption(f"🐛 {path} → 200")
                 return r.json()
@@ -7766,7 +7832,7 @@ st.divider()
 # MAÇLARI ÇEK
 # ══════════════════════════════════════════════════════════════════
 if fetch_btn:
-    with st.spinner("📡 Maçlar çekiliyor (API-Football → Highlightly → API Ninjas → football-data.org)..."):
+    with st.spinner("📡 Maçlar çekiliyor (API-Football → Highlightly → API Ninjas → football-data.org yedeği)..."):
         matches, _match_source, _match_hint, _sofa_meta = get_matches_for_selection(
             AF_KEY_DEFAULT, sel_all_leagues, sel_af_id, sel_season_year,
             sel_code, sel_date.strftime("%Y-%m-%d"), max_match, league_index,
