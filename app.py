@@ -2071,6 +2071,62 @@ def _merge_curated_fixture_rows(af_rows, hl_rows):
     return rows
 
 
+def _source_tag_from_label(label):
+    label = str(label or "")
+    if "API Ninjas" in label:
+        return "api_ninjas"
+    if "Highlightly" in label and "API-Football" not in label:
+        return "highlightly"
+    if "API-Football" in label:
+        return "af"
+    if label.startswith("football-data.org"):
+        return "fdorg"
+    return None
+
+
+def _complete_missing_leagues(af_key, dt, lim, league_index, existing_rows, time_budget=100.0):
+    """'Tüm Ligler' toplu sorguları bazı ligleri kaçırırsa, her eksik ligi TEK LİG yoluyla
+    (kullanıcının tek tek seçtiğinde çalışan akışla) ayrı ayrı çeker ve sonuçları birleştirir."""
+    have = {r.get("_curated_key") for r in (existing_rows or [])}
+    try:
+        items = _build_curated_league_index(league_index or [])
+    except Exception:
+        items = []
+    out, used, started = [], [], time.time()
+    for item in items:
+        key = item.get("curated_key")
+        if not key or key in have:
+            continue
+        if time.time() - started > time_budget:
+            _record_provider_diagnostic("Lig tamamlama", "süre sınırına ulaşıldı", "kalan ligler atlandı")
+            break
+        saved = list(_PROVIDER_DIAGNOSTICS)  # iç çağrı tanı listesini sıfırlar; geri yükle
+        try:
+            rows, label, _hint, _meta = get_matches_for_selection(
+                af_key, False, item.get("af_id"), item.get("current_season"), item.get("fd_code"),
+                dt, lim, league_index, league_name=item.get("league_name"),
+                country_name=item.get("country"), highlightly_id=item.get("highlightly_id"),
+                ninjas_code=item.get("ninjas_code"))
+        except Exception:
+            rows, label = [], ""
+        finally:
+            _PROVIDER_DIAGNOSTICS[:] = saved
+        if not rows:
+            continue
+        tag = _source_tag_from_label(label)
+        for r in rows:
+            r = dict(r)
+            if tag and not r.get("_source"):
+                r["_source"] = tag
+            r["_curated_league_name"] = item.get("league_name")
+            r["_curated_country"] = item.get("country")
+            out.append(r)
+        used.append(str(label))
+    if out:
+        _record_provider_diagnostic("Lig tamamlama", "başarılı", f"{len(out)} maç tek tek lig sorgusuyla eklendi")
+    return out, used
+
+
 def get_matches_for_selection(af_key, sel_all_leagues, sel_af_id, sel_season_year,
                                sel_code, dt, lim, league_index=None,
                                league_name=None, country_name=None,
@@ -2104,7 +2160,11 @@ def get_matches_for_selection(af_key, sel_all_leagues, sel_af_id, sel_season_yea
             _record_provider_diagnostic("Highlightly", "anahtar bulunamadı")
 
         if af_key and not _af_is_suspended(af_key):
-            raw_all = af_fixtures_by_date(af_key, dt)
+            try:
+                raw_all = af_fixtures_by_date(af_key, dt)
+            except Exception as exc:
+                raw_all = []
+                _record_provider_diagnostic("API-Football tüm ligler", type(exc).__name__)
             raw_all = [fx for fx in raw_all
                        if (fx.get("fixture", {}) or {}).get("status", {}).get("short")
                        in ("NS", "TBD", "PST")]
@@ -2122,7 +2182,11 @@ def get_matches_for_selection(af_key, sel_all_leagues, sel_af_id, sel_season_yea
                 ninjas_codes.append(code)
         if API_NINJAS_KEY:
             for code in ninjas_codes:
-                rows = ninjas_fixtures(API_NINJAS_KEY, code, dt)
+                try:
+                    rows = ninjas_fixtures(API_NINJAS_KEY, code, dt)
+                except Exception as exc:
+                    rows = []
+                    _record_provider_diagnostic("API Ninjas", type(exc).__name__, code)
                 ninja_rows.extend(rows)
             if not ninja_rows and not any(d.get("provider") == "API Ninjas" for d in _PROVIDER_DIAGNOSTICS):
                 _record_provider_diagnostic(
@@ -2134,11 +2198,19 @@ def get_matches_for_selection(af_key, sel_all_leagues, sel_af_id, sel_season_yea
         # Üç sağlayıcıdan gelen maçları tekilleştir; her maç kendi kaynak ID'sini
         # ve kendi kaynak işaretini korur (form/H2H başka API ID'siyle karışmaz).
         combined = _merge_curated_fixture_rows(af_rows + ninja_rows, hl_rows)
+        # Toplu sorgu bazı ligleri kaçırdıysa eksik ligleri tek tek (tek lig akışıyla) tamamla.
+        extra_rows, extra_labels = _complete_missing_leagues(af_key, dt, lim, league_index, combined)
+        if extra_rows:
+            combined = _merge_curated_fixture_rows(combined, extra_rows)
         if combined:
             source_names = []
             if af_rows and not _af_is_suspended(af_key): source_names.append("API-Football")
             if hl_rows: source_names.append("Highlightly")
             if ninja_rows: source_names.append("API Ninjas")
+            for _lbl in extra_labels:
+                for _nm in ("API-Football", "Highlightly", "API Ninjas", "football-data.org"):
+                    if _nm in _lbl and _nm not in source_names:
+                        source_names.append(_nm)
             return combined[:lim], "ÇOKLU KAYNAK: " + " + ".join(source_names), None, {}
 
         # Son çare: mevcut football-data.org entegrasyonu (tüm ücretsiz yarışmalar tek istekte).
