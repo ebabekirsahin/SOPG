@@ -66,18 +66,7 @@ _SECRET_STATUS = {}
 # API anahtarları kaynak koduna gömülmez. Streamlit Cloud → Manage app → Settings → Secrets
 # veya ortam değişkenleri üzerinden eklenmelidir. Sohbette/kodda açığa çıkan anahtarları yenileyin.
 _EMBEDDED_KEY_FALLBACKS = {
-    # Not: Bu anahtarlar kaynak kodunda açıkça görünür. Depoyu/paylaşımı özel tutun.
-    # API-Football hesabı askıya alınmışsa bu anahtar otomatik olarak atlanır.
-    "AF_KEY": "b30caea6f2a4c305ff317308de0b917d",
-    "FD_KEY": "5cc88bf0dbac4fb699482886eb4c2270",
-    # Kullanıcının sağladığı org_ değeri Groq API anahtarı değil, organizasyon kimliğidir.
-    # Kod bu değeri güvenli biçimde algılar ve Groq çağrılarında kullanmaz.
-    "GROQ_KEY": "org_01m8ph35nnexcvq7h6g9bqtwae",
-    "ODDS_API_KEY": "de214473cadeb7c7589026555786d8d9",
-    "API_NINJAS_KEY": "eUYzQmwZn50DuC1bkOAOWcca4dTJrAciSvLKBgi8",
-    "HIGHLIGHTLY_KEY": "a315cfc1-a927-4e2d-ab92-599d718813bb",
-    # Ayrı bir RapidAPI anahtarı verilmediği için boş bırakıldı.
-    "RAPIDAPI_KEY": "",
+    # API anahtarları kaynak koduna gömülmez; Streamlit Secrets veya ortam değişkeni kullan.
 }
 
 
@@ -604,6 +593,31 @@ API_NINJAS_BASE = "https://api.api-ninjas.com/v1"
 # Bu liste yalnızca istek durumu ve hata türlerini tutar; API anahtarları asla yazılmaz.
 _PROVIDER_DIAGNOSTICS = []
 
+# API Ninjas aylık kota hatası alındığında aynı oturumda tekrar istek gönderme.
+_NINJAS_QUOTA_EXHAUSTED = False
+
+
+def _ninjas_is_quota_exhausted():
+    try:
+        if st.session_state.get("_ninjas_quota_exhausted", False):
+            return True
+    except Exception:
+        pass
+    return bool(_NINJAS_QUOTA_EXHAUSTED)
+
+
+def _ninjas_mark_quota_exhausted(detail=""):
+    global _NINJAS_QUOTA_EXHAUSTED
+    _NINJAS_QUOTA_EXHAUSTED = True
+    try:
+        st.session_state["_ninjas_quota_exhausted"] = True
+    except Exception:
+        pass
+    _record_provider_diagnostic(
+        "API Ninjas", "aylık kota doldu — bu oturumda devre dışı",
+        "API Ninjas kotası dolduğu için tekrar tekrar HTTP 400 isteği gönderilmeyecek. " + str(detail or "")[:100]
+    )
+
 def _record_provider_diagnostic(provider, status, detail=""):
     try:
         msg = str(detail or "").replace("\n", " ").strip()[:220]
@@ -964,14 +978,19 @@ def highlightly_standings(_key, league_id, season, _rapid_key=""):
 
 @st.cache_data(ttl=90, show_spinner=False)
 def ninjas_fixtures(_key, league_code, date_str):
-    if not _key or not league_code:
+    if not _key or not league_code or _ninjas_is_quota_exhausted():
         return []
     try:
         r = requests.get(f"{API_NINJAS_BASE}/soccermatches",
                          headers={"X-Api-Key": _key},
                          params={"league": league_code, "date": date_str}, timeout=20)
         if r.status_code != 200:
-            _record_provider_diagnostic("API Ninjas", f"HTTP {r.status_code}", (r.text or "")[:160])
+            body = (r.text or "").replace("\\n", " ")[:240]
+            # API Ninjas aylık kota dolduğunda HTTP 400 + Monthly quota exceeded döndürüyor.
+            if "monthly quota exceeded" in body.lower() or "monthly quota" in body.lower():
+                _ninjas_mark_quota_exhausted(body)
+            else:
+                _record_provider_diagnostic("API Ninjas", f"HTTP {r.status_code}", body[:160])
             return []
         payload = r.json()
         if not isinstance(payload, list):
@@ -2112,10 +2131,15 @@ def get_matches_for_selection(af_key, sel_all_leagues, sel_af_id, sel_season_yea
             code = _CURATED_NINJAS_CODES.get(spec["key"])
             if code and code not in ninjas_codes:
                 ninjas_codes.append(code)
-        if API_NINJAS_KEY:
+        if API_NINJAS_KEY and not _ninjas_is_quota_exhausted():
             for code in ninjas_codes:
                 rows = ninjas_fixtures(API_NINJAS_KEY, code, dt)
                 ninja_rows.extend(rows)
+                # Kota dolduğu ilk yanıtta döngüyü kes; kalan ligler için HTTP 400 üretme.
+                if _ninjas_is_quota_exhausted():
+                    break
+        elif _ninjas_is_quota_exhausted():
+            _record_provider_diagnostic("API Ninjas", "aylık kota doldu — tüm lig sorguları atlandı")
         else:
             _record_provider_diagnostic("API Ninjas", "anahtar bulunamadı")
 
@@ -2133,7 +2157,7 @@ def get_matches_for_selection(af_key, sel_all_leagues, sel_af_id, sel_season_yea
             "Seçili tarih için hedef liglerden maç alınamadı. Bu, mutlaka o gün maç olmadığı anlamına gelmez.\n"
             + _provider_diagnostic_text()
             + "\n\nAPI-Football hesabı askıya alınmışsa kod bu kaynağı tekrar tekrar çağırmaz; "
-              "Highlightly ve API Ninjas bağımsız denenir."
+              "Highlightly bağımsız denenir; API Ninjas aylık kotası dolduysa aynı oturumda tekrar çağrılmaz."
         )
         return [], "Kaynaklardan sonuç alınamadı", hint, {}
 
@@ -2220,11 +2244,13 @@ def get_matches_for_selection(af_key, sel_all_leagues, sel_af_id, sel_season_yea
         spec = _curated_spec_for_league(league_name, country_name)
         if spec:
             resolved_ninjas_code = _CURATED_NINJAS_CODES.get(spec["key"])
-    if API_NINJAS_KEY and resolved_ninjas_code:
+    if API_NINJAS_KEY and resolved_ninjas_code and not _ninjas_is_quota_exhausted():
         ninja_rows = ninjas_fixtures(API_NINJAS_KEY, resolved_ninjas_code, dt)
         ninja_rows = [m for m in ninja_rows if m.get("status") in ("SCHEDULED", "POSTPONED")]
         if ninja_rows:
             return ninja_rows[:lim], "API Ninjas", None, {}
+    elif _ninjas_is_quota_exhausted():
+        _record_provider_diagnostic("API Ninjas", "aylık kota doldu — atlandı; diğer kaynaklara geçiliyor")
 
     # 4) football-data.org sadece bilinen yarışma kodu varsa son yedek.
     resolved_fd_code = sel_code
