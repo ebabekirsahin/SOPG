@@ -2205,13 +2205,34 @@ def get_matches_for_selection(af_key, sel_all_leagues, sel_af_id, sel_season_yea
                 }, _retries=1)
                 fd_rows = fd_payload.get("matches", []) if isinstance(fd_payload, dict) else []
                 fd_rows = [m for m in fd_rows if isinstance(m, dict)]
+
+                # Bazı football-data.org planlarında çoklu competitions filtresi
+                # boş dönebiliyor. Bu durumda aynı tarih için genel maç listesini
+                # bir kez alıp yalnızca hedef yarışma kodlarını yerelde filtrele.
+                if not fd_rows:
+                    fallback_payload = fd_get("/matches", {
+                        "dateFrom": dt,
+                        "dateTo": dt,
+                    }, _retries=1)
+                    fallback_rows = fallback_payload.get("matches", []) if isinstance(fallback_payload, dict) else []
+                    allowed_codes = set(fd_codes)
+                    fd_rows = [m for m in fallback_rows
+                               if isinstance(m, dict)
+                               and (m.get("competition") or {}).get("code") in allowed_codes]
+                    if fd_rows:
+                        _record_provider_diagnostic(
+                            "football-data.org",
+                            "genel tarih sorgusu başarılı",
+                            f"{len(fd_rows)} maç · yarışma koduna göre yerel filtre"
+                        )
+
                 # Kaynak şemasını olduğu gibi koru; maç analiz katmanı fdorg kaynağını tanıyor.
                 fd_rows.sort(key=lambda m: (m.get("utcDate", ""),
                     (m.get("homeTeam") or {}).get("name", "")))
                 if fd_rows:
-                    _record_provider_diagnostic("football-data.org", "başarılı", f"{len(fd_rows)} maç · {len(fd_codes)} yarışma kodu tek istekte")
+                    _record_provider_diagnostic("football-data.org", "başarılı", f"{len(fd_rows)} maç · {len(fd_codes)} yarışma kodu")
                     return fd_rows[:lim], "football-data.org", None, {}
-                _record_provider_diagnostic("football-data.org", "boş sonuç", f"Tarih: {dt}; yarışmalar: {','.join(fd_codes)}")
+                _record_provider_diagnostic("football-data.org", "boş sonuç", f"Tarih: {dt}; yarışmalar: {','.join(fd_codes)}; çoklu ve genel tarih sorgusu boş")
             except Exception as exc:
                 _record_provider_diagnostic("football-data.org", type(exc).__name__)
         elif not FD_KEY:
