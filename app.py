@@ -2568,7 +2568,7 @@ border-radius:6px;padding:8px 10px;font-size:.73rem;color:#7a9ab8;line-height:1.
     auto_odds = st.checkbox("✅ Oranları otomatik çek", value=True,
         help="The Odds API → erişilebiliyorsa API-Football → fdco.uk CSV → model tahmini sırasıyla dener")
     fetch_special_markets = st.checkbox(
-        "🎯 İY/MS + kesin skor oranlarını da çek (ek API kredisi)", value=False,
+        "🎯 İY/MS + kesin skor + KG VAR/YOK oranlarını da çek (ek API kredisi)", value=False,
         help="The Odds API destekliyorsa 1/2, 2/1, doğru skor ve ilk yarı doğru skor oranlarını getirir. Pazar/plan desteği yoksa boş bırakılır. Maç başına ek API kredisi tüketebilir."
     )
     tolerance = st.slider("Oran Toleransı (±)", 0.10, 0.60, 0.30, 0.05,
@@ -3500,6 +3500,8 @@ def compute_stats(ms_mat, ht_mat, joint_model=None):
     u45 = _sum_pct(ms_mat, lambda h, a: h + a >= 5)
     u6 = _sum_pct(ms_mat, lambda h, a: h + a >= 6)
     kg = _sum_pct(ms_mat, lambda h, a: h > 0 and a > 0)
+    # İY KG VAR yalnızca İLK YARI skor matrisinden; MS KG VAR yalnızca MAÇ SONU matrisinden.
+    ht_kg = _sum_pct(ht_mat, lambda h, a: h > 0 and a > 0)
     ht_o05 = _sum_pct(ht_mat, lambda h, a: h + a > 0)
     ht_o15 = _sum_pct(ht_mat, lambda h, a: h + a > 1)
     ht_o25 = _sum_pct(ht_mat, lambda h, a: h + a > 2)
@@ -3517,6 +3519,8 @@ def compute_stats(ms_mat, ht_mat, joint_model=None):
         "ht_o15": round(ht_o15, 2), "ht_u15": round(max(0.0, 100 - ht_o15), 2),
         "ht_o25": round(ht_o25, 2), "ht_u25": round(max(0.0, 100 - ht_o25), 2),
         "kg": round(kg, 2), "kgy": round(max(0.0, 100 - kg), 2),
+        "ms_kg": round(kg, 2), "ms_kgy": round(max(0.0, 100 - kg), 2),
+        "ht_kg": round(ht_kg, 2), "ht_kgy": round(max(0.0, 100 - ht_kg), 2),
         "rev21": round(joint_model.get("rev21", combos_dict.get("2/1", 0.0)), 3) if joint_model else round(combos_dict.get("2/1", 0.0), 3),
         "rev12": round(joint_model.get("rev12", combos_dict.get("1/2", 0.0)), 3) if joint_model else round(combos_dict.get("1/2", 0.0), 3),
         "coverage_pct": joint_model.get("coverage_pct", 100.0) if joint_model else 100.0,
@@ -4164,6 +4168,117 @@ def fetch_odds_api_special_markets(api_key, sport_key, event_id):
     except (ValueError, TypeError, KeyError):
         return {"available": False, "reason": "Özel pazar yanıtı çözümlenemedi; oran uydurulmadı.", "markets": {}}
 
+def _btts_side(label):
+    s_ = str(label or "").strip().lower()
+    if s_ in ("yes", "evet", "var", "y"):
+        return "yes"
+    if s_ in ("no", "hayır", "hayir", "yok", "n"):
+        return "no"
+    return None
+
+
+@st.cache_data(ttl=900, show_spinner=False)
+def fetch_odds_api_btts_market(api_key, sport_key, event_id):
+    """MAÇ SONU KG (market 'btts', Yes/No) — mevcut The Odds API tek-etkinlik endpoint'i ve mevcut anahtar.
+
+    Not: The Odds API dokümantasyonunda ilk yarı KG için ayrı bir pazar anahtarı yoktur;
+    bu yüzden İY KG burada istenmez, oran uydurulmaz.
+    """
+    if not api_key or not sport_key or not event_id:
+        return {"available": False, "reason": "Etkinlik kimliği veya API anahtarı yok.", "summary": None}
+    params = {"apiKey": api_key, "regions": "eu", "markets": "btts", "oddsFormat": "decimal"}
+    url = f"{ODDS_API_BASE}/sports/{sport_key}/events/{event_id}/odds/"
+    try:
+        response = requests.get(url, params=params, timeout=20)
+        if response.status_code != 200:
+            return {"available": False, "reason": f"MS KG pazarı erişilemedi (HTTP {response.status_code}).", "summary": None}
+        payload = response.json()
+        if isinstance(payload, list):
+            payload = payload[0] if payload else {}
+        if isinstance(payload, dict) and isinstance(payload.get("data"), dict):
+            payload = payload["data"]
+        if not isinstance(payload, dict):
+            return {"available": False, "reason": "Beklenmeyen API yanıtı.", "summary": None}
+        rows = []
+        for bookmaker in payload.get("bookmakers", []) or []:
+            title = bookmaker.get("title", bookmaker.get("key", "Bilinmeyen bookmaker"))
+            for market in bookmaker.get("markets", []) or []:
+                if market.get("key") != "btts":
+                    continue
+                prices = {}
+                for outcome in market.get("outcomes", []) or []:
+                    side = _btts_side(outcome.get("name"))
+                    price = _safe_float(outcome.get("price"))
+                    if side and price and price > 1.0:
+                        prices[side] = price
+                if prices:
+                    rows.append((title, prices))
+        summary = _summarize_special_market(rows, 2)
+        if not summary.get("available"):
+            return {"available": False, "reason": "Bu maçta MS KG oranı yayımlanmamış.", "summary": None}
+        return {"available": True, "reason": None, "summary": summary}
+    except requests.RequestException:
+        return {"available": False, "reason": "MS KG API isteği başarısız; oran uydurulmadı.", "summary": None}
+    except (ValueError, TypeError, KeyError):
+        return {"available": False, "reason": "MS KG yanıtı çözümlenemedi; oran uydurulmadı.", "summary": None}
+
+
+def _af_btts_from_odds(odds_data):
+    """API-Football /odds yanıtından MS KG (bet 8) ve İY KG (bet 34) oranlarını ayıklar."""
+    ms_rows, iy_rows = [], []
+    for item in odds_data or []:
+        for bm in (item.get("bookmakers", []) or []):
+            title = bm.get("name", "API-Football")
+            for bet in (bm.get("bets", []) or []):
+                name = " ".join(str(bet.get("name", "")).lower().replace("to score", "score").split())
+                bid = bet.get("id")
+                if (bid == 8 and "both teams" in name) or name == "both teams score":
+                    target = ms_rows
+                elif ((bid == 34 and "both teams" in name)
+                      or name in ("both teams score - first half", "both teams score first half",
+                                  "both teams score - 1st half")):
+                    target = iy_rows
+                else:
+                    continue
+                prices = {}
+                for v in (bet.get("values", []) or []):
+                    side = _btts_side(v.get("value"))
+                    odd = _safe_float(v.get("odd"))
+                    if side and odd and odd > 1.0:
+                        prices[side] = odd
+                if prices:
+                    target.append((title, prices))
+    ms_s = _summarize_special_market(ms_rows, 2) if ms_rows else None
+    iy_s = _summarize_special_market(iy_rows, 2) if iy_rows else None
+    return (ms_s if ms_s and ms_s.get("available") else None,
+            iy_s if iy_s and iy_s.get("available") else None)
+
+
+def get_btts_market_odds(odds_api_key, sport_key, event_id, af_key=None, af_fixture_id=None):
+    """İY KG ve MS KG için GERÇEK oranları mevcut sağlayıcılardan toplar; bulunamazsa None bırakır."""
+    out = {"ms": None, "iy": None, "notes": []}
+    if odds_api_key and sport_key and event_id:
+        res = fetch_odds_api_btts_market(odds_api_key, sport_key, event_id)
+        if res.get("available") and res.get("summary"):
+            out["ms"] = dict(res["summary"], source="The Odds API")
+        elif res.get("reason"):
+            out["notes"].append(f"MS KG — The Odds API: {res['reason']}")
+    if af_key and af_fixture_id and not _af_is_suspended(af_key):
+        try:
+            ms_s, iy_s = _af_btts_from_odds(af_get("odds", {"fixture": af_fixture_id}, af_key))
+        except Exception:
+            ms_s = iy_s = None
+        if out["ms"] is None and ms_s:
+            out["ms"] = dict(ms_s, source="API-Football")
+        if iy_s:
+            out["iy"] = dict(iy_s, source="API-Football")
+    if out["ms"] is None:
+        out["notes"].append("MS KG oranı mevcut sağlayıcılarda bulunamadı.")
+    if out["iy"] is None:
+        out["notes"].append("İY KG oranı mevcut sağlayıcılarda bulunamadı (yalnızca API-Football sunabilir).")
+    return out
+
+
 @st.cache_data(ttl=1800, show_spinner=False)
 def get_sofascore_odds(hn, an, match_date):
     try:
@@ -4363,6 +4478,7 @@ def analyze_score_patterns(matched_rows, o1, ox, o2):
     ht_results = Counter()
     turnovers  = defaultdict(int)
     o15_hits = o25_hits = o35_hits = btts_hits = ht_o05_hits = ht_o15_hits = 0
+    ht_btts_hits = 0
 
     for row in matched_rows:
         try:
@@ -4398,6 +4514,7 @@ def analyze_score_patterns(matched_rows, o1, ox, o2):
         ht_total = hthg + htag
         if ht_total > 0: ht_o05_hits += 1
         if ht_total > 1: ht_o15_hits += 1
+        if hthg > 0 and htag > 0: ht_btts_hits += 1
 
     n = valid_rows
     if n <= 0:
@@ -4445,6 +4562,7 @@ def analyze_score_patterns(matched_rows, o1, ox, o2):
         "hist_btts": round(btts_hits / n * 100, 1) if n else 0,
         "hist_ht_o05": round(ht_o05_hits / n * 100, 1) if n else 0,
         "hist_ht_o15": round(ht_o15_hits / n * 100, 1) if n else 0,
+        "hist_ht_btts": round(ht_btts_hits / n * 100, 1) if n else 0,
     }
 
 def odds_provenance(odds_source: str):
@@ -5026,7 +5144,7 @@ POISSON MODEL:
   MS Olasılık: 1=%{stats['p1']} X=%{stats['px']} 2=%{stats['p2']}
   İY Olasılık: 1=%{stats['iy1']} X=%{stats['iyx']} 2=%{stats['iy2']}
   Model Dönüş: 2/1=%{stats['rev21']}% | 1/2=%{stats['rev12']}%
-  KG=%{stats['kg']}% | 2.5Üst=%{stats['u25']}% | 2.5Alt=%{stats['alt25']}% | 3.5Üst=%{stats['u35']}% | 4.5Üst=%{stats['u45']}% | 6+Gol=%{stats['u6']}%
+  MS KG VAR=%{stats['kg']}% | MS KG YOK=%{stats['kgy']}% | İY KG VAR=%{stats.get('ht_kg', 0)}% | İY KG YOK=%{stats.get('ht_kgy', 0)}% | 2.5Üst=%{stats['u25']}% | 2.5Alt=%{stats['alt25']}% | 3.5Üst=%{stats['u35']}% | 4.5Üst=%{stats['u45']}% | 6+Gol=%{stats['u6']}%
   GOL MARKETLERİ: 2.5 ÜST=%{stats['u25']} | 3.5 ÜST=%{stats['u35']} | 4.5 ÜST=%{stats['u45']} | 6+ GOL=%{stats['u6']}
   Gol marketi önerisi yaparken olasılıkları karşılaştır; en yüksek olasılığa sahip marketi otomatik olarak değil, oran/değer ve maç verileriyle birlikte değerlendir.
   Top İY/MS Kombolar: {" ".join(f"{k}={round(v,1)}%" for k,v in stats['combos'][:6])}
@@ -5778,8 +5896,8 @@ def build_confidence_ranked_picks(stats, oa, hf, af, h2h, h_name, a_name, patter
         ("2.5 Üst", stats.get("u25", 0), None, "hist_o25", "o25_ov"),
         ("2.5 Alt", stats.get("alt25", 0), None, None, "o25_un"),
         ("3.5 Üst", stats.get("u35", 0), None, "hist_o35", None),
-        ("KG VAR", stats.get("kg", 0), None, "hist_btts", None),
-        ("KG YOK", stats.get("kgy", 0), None, None, None),
+        ("MS KG VAR", stats.get("kg", 0), None, "hist_btts", None),
+        ("MS KG YOK", stats.get("kgy", 0), None, None, None),
         ("İlk Yarı 1.5 Üst", stats.get("ht_o15", 0), None, "hist_ht_o15", None),
         ("İlk Yarı 0.5 Alt", stats.get("ht_u05", 0), None, None, None),
     ]
@@ -5982,6 +6100,98 @@ def build_surprise_scenarios(top_ms, top_ht, stats, limit=3):
         if c["label"] not in unique or c["pct"] > unique[c["label"]]["pct"]:
             unique[c["label"]] = c
     return sorted(unique.values(), key=lambda c: -c["pct"])[:limit]
+
+
+def _market_risk_level(pct, has_odds, edge, ev, form_ok, coverage_ok):
+    """GÜÇLÜ yalnızca gerçek oran + model avantajı + yeterli veri varsa verilir (uydurma kesinlik yok)."""
+    if (pct >= 55.0 and form_ok and coverage_ok and has_odds
+            and edge is not None and edge >= 3.0 and ev is not None and ev >= 3.0):
+        return "GÜÇLÜ", "🟢", "banko"
+    if pct >= 45.0:
+        return "ORTA RİSK", "🟡", "orta"
+    return "YÜKSEK RİSK", "🔴", "risky"
+
+
+def build_btts_market_rows(stats, btts_odds, hf, af, h2h, pattern_data=None):
+    """İY KG VAR / İY KG YOK / MS KG VAR / MS KG YOK — dört ayrı, birbirinin yerine kullanılmayan pazar."""
+    if (not stats or not stats.get("model_available", False)
+            or stats.get("ht_kg") is None or stats.get("ms_kg") is None):
+        return []
+    n_h = hf.get("n", 0) if hf else 0
+    n_a = af.get("n", 0) if af else 0
+    form_ok = min(n_h, n_a) >= 5
+    coverage_ok = float(stats.get("coverage_pct", 0) or 0) >= 99.0
+    defs = [
+        ("İY KG VAR", "iy", "yes", stats["ht_kg"], "hist_ht_btts", False),
+        ("İY KG YOK", "iy", "no", stats["ht_kgy"], "hist_ht_btts", True),
+        ("MS KG VAR", "ms", "yes", stats["ms_kg"], "hist_btts", False),
+        ("MS KG YOK", "ms", "no", stats["ms_kgy"], "hist_btts", True),
+    ]
+    rows = []
+    for label, period, side, pct, hist_key, invert in defs:
+        pct = max(0.0, min(100.0, float(pct or 0.0)))
+        summ = btts_odds.get(period) if isinstance(btts_odds, dict) else None
+        odds = book = market_pct = None
+        if isinstance(summ, dict) and summ.get("available"):
+            _o = summ.get("best_odds", {}).get(side)
+            try:
+                if _o is not None and math.isfinite(float(_o)) and float(_o) > 1.0:
+                    odds = float(_o)
+                    book = summ.get("best_book", {}).get(side)
+            except (TypeError, ValueError):
+                odds = None
+            _mp = summ.get("consensus_pct", {}).get(side)
+            if _mp is not None:
+                market_pct = round(float(_mp), 2)
+        edge = round(pct - market_pct, 2) if market_pct is not None else None
+        ev = round((pct / 100.0 * odds - 1.0) * 100.0, 2) if odds else None
+        risk, emoji, cls = _market_risk_level(pct, odds is not None, edge, ev, form_ok, coverage_ok)
+        reasons = [f"Model %{pct:.1f} ({'ilk yarı' if period == 'iy' else 'maç sonu'} skor matrisi)"]
+        reasons.append("Gerçek oran bulundu" if odds else "Gerçek oran bulunamadı — EV/piyasa hesaplanmadı")
+        if not form_ok:
+            reasons.append(f"Form örneklemi az ({n_h}/{n_a})")
+        if not coverage_ok:
+            reasons.append("Skor kapsamı yetersiz")
+        if pattern_data and pattern_data.get("n", 0) >= 30 and hist_key in pattern_data:
+            _h = float(pattern_data[hist_key])
+            _h = 100.0 - _h if invert else _h
+            reasons.append(f"Geçmiş benzer maçlarda %{_h:.0f} (n={pattern_data['n']})")
+        rows.append({
+            "market": label, "period": period, "side": side, "pct": round(pct, 2),
+            "odds": odds, "book": book, "market_pct": market_pct, "edge": edge, "ev": ev,
+            "label": risk, "emoji": emoji, "cls": cls, "reasons": reasons,
+            "source": (summ or {}).get("source") if odds else None,
+        })
+    return rows
+
+
+def render_btts_panel(stats, btts_odds, hf, af, h2h, pattern_data=None):
+    """Analiz ekranında dört KG pazarını ayrı satırlarda gösterir."""
+    st.markdown("#### ⚽ KG VAR / KG YOK — İlk Yarı ve Maç Sonu (ayrı pazarlar)")
+    rows = build_btts_market_rows(stats, btts_odds, hf, af, h2h, pattern_data)
+    if not rows:
+        st.info("Skor modeli yok; KG pazarları hesaplanmadı.")
+        return
+    table = []
+    for r in rows:
+        table.append({
+            "Pazar": r["market"],
+            "Model olasılığı %": f"{r['pct']:.2f}",
+            "Gerçek bahis oranı": f"{r['odds']:.2f}" if r["odds"] else "Bulunamadı",
+            "Oran kaynağı": (f"{r['book']} ({r['source']})" if r["book"] else "—"),
+            "Piyasa olasılığı %": f"{r['market_pct']:.2f}" if r["market_pct"] is not None else "Bulunamadı",
+            "Fark (puan)": f"{r['edge']:+.2f}" if r["edge"] is not None else "—",
+            "Beklenen değer (EV) %": f"{r['ev']:+.2f}" if r["ev"] is not None else "Hesaplanamadı",
+            "Güven / Risk": f"{r['emoji']} {r['label']}",
+        })
+    st.dataframe(pd.DataFrame(table), use_container_width=True, hide_index=True)
+    notes = (btts_odds or {}).get("notes") if isinstance(btts_odds, dict) else None
+    if btts_odds is None:
+        st.caption("KG oranları çekilmedi. Kenar çubuğunda 'özel pazar oranlarını çek' seçeneğini açın; oran yoksa uydurulmaz.")
+    elif notes:
+        st.caption(" · ".join(notes))
+    st.caption("İY KG ilk yarı skor matrisinden, MS KG maç sonu skor matrisinden ayrı hesaplanır; biri diğerinin yerine kullanılmaz. "
+               "KG YOK = 100 − KG VAR. EV kalibre edilmemiş model olasılığına dayanır; kâr garantisi değildir.")
 
 
 def render_special_market_panel(score_model, special_odds):
@@ -6322,14 +6532,24 @@ def render_vs_ui(match, hf, af, h2h, hxg, axg, h_htxg, a_htxg,
   <div class="dp-section-title">GOL OLASILIKları</div>
   <div class="gol-grid">
     <div class="gol-box {gol_cls(stats['kg'])}">
-      <div class="gb-label">KG VAR</div>
+      <div class="gb-label">MS KG VAR</div>
       <div class="gb-val">%{stats['kg']}</div>
       <div class="gb-sub">İki taraf da gol atar</div>
     </div>
     <div class="gol-box {gol_cls(stats['kgy'])}">
-      <div class="gb-label">KG YOK</div>
+      <div class="gb-label">MS KG YOK</div>
       <div class="gb-val">%{stats['kgy']}</div>
       <div class="gb-sub">En az biri gol atamaz</div>
+    </div>
+    <div class="gol-box {gol_cls(stats.get('ht_kg', 0))}">
+      <div class="gb-label">İY KG VAR</div>
+      <div class="gb-val">%{stats.get('ht_kg', 0)}</div>
+      <div class="gb-sub">İlk yarıda iki taraf da gol atar</div>
+    </div>
+    <div class="gol-box {gol_cls(stats.get('ht_kgy', 0))}">
+      <div class="gb-label">İY KG YOK</div>
+      <div class="gb-val">%{stats.get('ht_kgy', 0)}</div>
+      <div class="gb-sub">İlk yarıda en az biri gol atamaz</div>
     </div>
     <div class="gol-box {gol_cls(stats['u25'])}">
       <div class="gb-label">2.5 ÜST</div>
@@ -7521,6 +7741,7 @@ if fetch_btn:
         oa = None
         matched_odds = None
         special_odds = None
+        btts_odds = None
         score_model = None
         if _form_missing:
             # No generic xG defaults: do not produce a synthetic score model.
@@ -7580,6 +7801,18 @@ if fetch_btn:
                 special_odds = fetch_odds_api_special_markets(
                     odds_api_key, _special_sport, matched_odds.get("event_id")
                 )
+            # İY KG / MS KG gerçek oranları (mevcut sağlayıcılar; bulunamazsa None kalır).
+            if fetch_special_markets and not _form_missing:
+                try:
+                    _btts_sport = (FD_TO_ODDSAPI_SPORT.get(sel_code)
+                                   or _oddsapi_sport_for_competition(_match_league_name, _match_country))
+                    btts_odds = get_btts_market_odds(
+                        odds_api_key, _btts_sport, (matched_odds or {}).get("event_id"),
+                        af_key=apifootball_key,
+                        af_fixture_id=(mid if _match_data_source == "af" else None),
+                    )
+                except Exception:
+                    btts_odds = None
 
         if matched_odds and not _form_missing:
             oa = analyze_odds(
@@ -7635,6 +7868,7 @@ if fetch_btn:
             "odds_analysis":oa,
             "raw_odds":matched_odds,
             "special_odds":special_odds,
+            "btts_odds":btts_odds,
             "pattern_data":pattern_data,
             "league_name": _m_league_name,
             "league_country": _m_country,
@@ -7904,6 +8138,117 @@ def _combined_caption(picks):
     st.caption(f"Kuponun tamamının tutma olasılığı (model tahmini): %{combined:.4g}")
 
 
+# ── KG SÜRPRİZ KUPONU: İY KG VAR / MS KG VAR ayrı seçilebilir bahisler ──
+_KG_COUPON_MARKETS = {
+    "İY KG VAR": "iy_kg",
+    "MS KG VAR": "ms_kg",
+    "İY skorları (2-1, 1-2, 2-2)": "İY",
+    "İY/MS dönüş (1/2, 2/1)": "İY/MS",
+    "MS yüksek skor (3-3, 4+ gol)": "MS",
+}
+_KG_COUPON_MODES = ("Dengeli Sürpriz", "Agresif Yüksek Oran", "Değer Odaklı Sürpriz")
+_KG_BALANCED_MIN_PCT = 8.0
+_SCENARIO_ODDS_MARKET = {"İY": "correct_score_h1", "MS": "correct_score", "İY/MS": "halftime_fulltime"}
+
+
+def _kg_coupon_candidates(d, selected):
+    """Bir fikstür için kupona girebilecek seçenekler; oran yalnızca gerçek API verisinden gelir."""
+    stats = d.get("stats", {})
+    out = []
+    btts_rows = {r["market"]: r for r in build_btts_market_rows(
+        stats, d.get("btts_odds"), d.get("hf", {}), d.get("af", {}), d.get("h2h", {}), d.get("pattern_data"))}
+    for label, code in (("İY KG VAR", "iy_kg"), ("MS KG VAR", "ms_kg")):
+        if code in selected and label in btts_rows:
+            r = btts_rows[label]
+            out.append({"pick": label, "pct": r["pct"], "odds": r["odds"], "market_pct": r["market_pct"],
+                        "ev": r["ev"], "conf": f"{r['emoji']} {r['label']}"})
+    periods = {c for c in selected if c in _SCENARIO_ODDS_MARKET}
+    if periods:
+        n_h = (d.get("hf") or {}).get("n", 0)
+        n_a = (d.get("af") or {}).get("n", 0)
+        form_ok = min(n_h, n_a) >= 5
+        coverage_ok = float(stats.get("coverage_pct", 0) or 0) >= 99.0
+        markets = ((d.get("special_odds") or {}).get("markets") or {})
+        for c in build_surprise_scenarios(d.get("top_ms", []), d.get("top_ht", []), stats, limit=None):
+            if c["period"] not in periods:
+                continue
+            mk = markets.get(_SCENARIO_ODDS_MARKET[c["period"]], {}) if isinstance(markets, dict) else {}
+            odds = mk.get("best_odds", {}).get(c["score"])
+            mp = mk.get("consensus_pct", {}).get(c["score"])
+            odds = float(odds) if odds and float(odds) > 1.0 else None
+            mp = round(float(mp), 2) if mp is not None else None
+            ev = round((c["pct"] / 100.0 * odds - 1.0) * 100.0, 2) if odds else None
+            edge = round(c["pct"] - mp, 2) if mp is not None else None
+            risk, emoji, _cls = _market_risk_level(c["pct"], odds is not None, edge, ev, form_ok, coverage_ok)
+            out.append({"pick": c["label"], "pct": float(c["pct"]), "odds": odds, "market_pct": mp,
+                        "ev": ev, "conf": f"{emoji} {risk}"})
+    return out
+
+
+def build_kg_surprise_coupon(pool, mode, selected, size):
+    """Her fikstürden YALNIZCA bir seçim alır (aynı maç iki kez girmez)."""
+    picks, seen = [], set()
+    if mode == "Dengeli Sürpriz":
+        rank = lambda p: -p["pct"]
+    elif mode == "Agresif Yüksek Oran":
+        rank = lambda p: (-(p["odds"] or 0.0), p["pct"])
+    else:
+        rank = lambda p: -(p["ev"] if p["ev"] is not None else -999.0)
+    for name, _home, _away, d in pool:
+        match_id = (d.get("match") or {}).get("id") or name
+        if match_id in seen:
+            continue
+        cands = _kg_coupon_candidates(d, selected)
+        best = None
+        if mode == "Dengeli Sürpriz":
+            valid = [c for c in cands if c["pct"] >= _KG_BALANCED_MIN_PCT]
+            if valid:
+                best = max(valid, key=lambda c: (c["pct"], c["ev"] if c["ev"] is not None else -999.0))
+        elif mode == "Agresif Yüksek Oran":
+            valid = [c for c in cands if c["pct"] >= SURPRISE_MIN_PCT]
+            with_odds = [c for c in valid if c["odds"]]
+            if with_odds:
+                best = max(with_odds, key=lambda c: c["odds"])
+            elif valid:
+                # Gerçek oran yok: sıralama için en düşük olasılıklı (yüksek varyanslı) seçim; oran gösterilmez.
+                best = min(valid, key=lambda c: c["pct"])
+        else:  # Değer Odaklı Sürpriz — gerçek oran ve pozitif EV şart
+            valid = [c for c in cands if c["odds"] and c["ev"] is not None and c["ev"] > 0
+                     and c["pct"] >= SURPRISE_MIN_PCT]
+            if valid:
+                best = max(valid, key=lambda c: c["ev"])
+        if best:
+            seen.add(match_id)
+            picks.append(dict(best, match=name))
+    picks.sort(key=rank)
+    return picks[:size]
+
+
+def _kg_coupon_table(picks):
+    rows = []
+    for i, p in enumerate(picks, 1):
+        rows.append({
+            "#": i, "Maç": p["match"], "Seçim": p["pick"], "Model %": f"{p['pct']:.2f}",
+            "Oran": f"{p['odds']:.2f}" if p["odds"] else "Oran bulunamadı",
+            "Piyasa %": f"{p['market_pct']:.2f}" if p["market_pct"] is not None else "—",
+            "EV %": f"{p['ev']:+.2f}" if p["ev"] is not None else "—",
+            "Güven / Risk": p["conf"],
+        })
+    st.dataframe(pd.DataFrame(rows), use_container_width=True, hide_index=True)
+    if picks and all(p["odds"] for p in picks):
+        st.caption(f"Toplam oran (gerçek oranların çarpımı): {math.prod(p['odds'] for p in picks):.2f}")
+    elif picks:
+        st.caption("Bazı seçimlerde gerçek oran bulunamadı; toplam oran hesaplanmadı, oran uydurulmadı.")
+
+
+def _kg_coupon_text(title, picks):
+    lines = [title]
+    for i, p in enumerate(picks, 1):
+        odd = f"{p['odds']:.2f}" if p["odds"] else "oran bulunamadı"
+        lines.append(f"{i}. {p['match']} | {p['pick']} | model %{p['pct']:.2f} | oran {odd}")
+    return "\n".join(lines)
+
+
 def render_coupon_section(mdata):
     st.markdown("### 🧾 Otomatik Kuponlar")
     only_upcoming = st.checkbox("Sadece başlamamış maçları al", value=True, key="cp_upcoming")
@@ -7912,7 +8257,7 @@ def render_coupon_section(mdata):
         st.info("Kupona uygun maç yok. Maçların form verisi eksik olabilir ya da hepsi başlamış olabilir.")
         return
     st.caption(f"Kupona uygun maç sayısı: {len(pool)}")
-    tab_s, tab_b, tab_6 = st.tabs(["💣 Sürpriz Sistem", "🟢 Banko", "🔥 6+ Gol"])
+    tab_s, tab_b, tab_6, tab_k = st.tabs(["💣 Sürpriz Sistem", "🟢 Banko", "🔥 6+ Gol", "🎲 KG Sürpriz Kuponu"])
     texts = []
 
     with tab_s:
@@ -7981,6 +8326,29 @@ def render_coupon_section(mdata):
             _coupon_table(picks)
             _combined_caption(picks)
             texts.append(_coupon_text("6+ GOL KUPONU", picks))
+
+    with tab_k:
+        chosen_k = st.multiselect("Kupona girebilecek bahisler", list(_KG_COUPON_MARKETS),
+                                  default=list(_KG_COUPON_MARKETS), key="cp_kg_markets")
+        size_k = st.number_input("Kuponda en fazla kaç maç olsun?", min_value=2, max_value=20,
+                                 value=6, step=1, key="cp_kg_size")
+        selected_k = {_KG_COUPON_MARKETS[c] for c in chosen_k}
+        if not selected_k:
+            st.info("En az bir bahis türü seçin.")
+        else:
+            st.caption("Her fikstürden yalnızca bir seçim alınır. İY KG VAR ve MS KG VAR ayrı seçeneklerdir; "
+                       "oran yalnızca mevcut sağlayıcılardan gelirse gösterilir, yoksa 'Oran bulunamadı' yazılır.")
+            for mode, sub in zip(_KG_COUPON_MODES, st.tabs(list(_KG_COUPON_MODES))):
+                with sub:
+                    picks = build_kg_surprise_coupon(pool, mode, selected_k, int(size_k))
+                    if not picks:
+                        st.info("Bu modda koşulları sağlayan seçim yok."
+                                + (" (Değer odaklı mod için gerçek oran ve pozitif EV gerekir.)"
+                                   if mode == "Değer Odaklı Sürpriz" else ""))
+                    else:
+                        _kg_coupon_table(picks)
+                        _combined_caption(picks)
+                        texts.append(_kg_coupon_text(f"KG SÜRPRİZ KUPONU — {mode.upper()}", picks))
 
     if texts:
         st.download_button("⬇️ Kuponları indir (.txt)", "\n\n".join(texts),
@@ -8061,6 +8429,8 @@ if st.session_state.matches:
                     st.info("💡 Oran verisi bulunamadı. Lig fixtures.csv'de bu maç yoksa sonraki hafta güncellenir.")
 
                 render_special_market_panel(d.get("score_model"), d.get("special_odds"))
+                render_btts_panel(d.get("stats", {}), d.get("btts_odds"), d.get("hf", {}), d.get("af", {}),
+                                  d.get("h2h", {}), d.get("pattern_data"))
 
                 if d.get("form_missing") or not d.get("stats", {}).get("model_available", False):
                     st.info("Bu maç için BANKO / NORMAL / SÜRPRİZ ve skor tablosu kapalı: gerçek form verisi gelmeden tahmin üretilmez.")
