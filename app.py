@@ -63,10 +63,11 @@ import os
 _SECRET_LOAD_ERROR = None
 _SECRET_STATUS = {}
 
-# API anahtarları kaynak koduna gömülmez. Streamlit Cloud → Manage app → Settings → Secrets
-# veya ortam değişkenleri üzerinden eklenmelidir. Sohbette/kodda açığa çıkan anahtarları yenileyin.
+# Kullanıcının daha önce sağladığı anahtarlar. Güvenlik için mümkünse Streamlit Secrets
+# veya ortam değişkenlerine taşıyın; bu dosyayı herkese açık depoda paylaşmayın.
 _EMBEDDED_KEY_FALLBACKS = {
-    # API anahtarları kaynak koduna gömülmez; Streamlit Secrets veya ortam değişkeni kullan.
+    "API_NINJAS_KEY": "eUYzQmwZn50DuC1bkOAOWcca4dTJrAciSvLKBgi8",
+    "HIGHLIGHTLY_KEY": "a315cfc1-a927-4e2d-ab92-599d718813bb",
 }
 
 
