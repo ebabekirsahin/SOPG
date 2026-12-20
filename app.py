@@ -3095,6 +3095,7 @@ def parse_form(matches, tid):
         return {}
     ms_r, ht_r = [], []
     gf, gc, htgf, htgc = [], [], [], []
+    ht_ok_idx = []  # devre arası skoru GERÇEKTEN bilinen maçların sırası
     h_gf = h_gc = h_n = a_gf = a_gc = a_n = 0
     # recency-weighted accumulators (most recent match first in `matches`,
     # since api_team_matches() already sorts by utcDate desc)
@@ -3114,6 +3115,8 @@ def parse_form(matches, tid):
         fa   = ft.get("away") or 0
  
         ht_score = m.get("score", {}).get("halfTime") or {}
+        # Sağlayıcı devre arası skorunu göndermediyse (None) bu 0-0 DEĞİLDİR; İY istatistiklerine katılmaz.
+        ht_known = ht_score.get("home") is not None and ht_score.get("away") is not None
         hh = ht_score.get("home") or 0
         ha = ht_score.get("away") or 0
  
@@ -3136,19 +3139,23 @@ def parse_form(matches, tid):
             w_a_gf_sum += my_f * w; w_a_gc_sum += op_f * w; w_a_sum += w
  
         ms_r.append("G" if my_f > op_f else "B" if my_f == op_f else "M")
-        ht_r.append("G" if my_h > op_h else "B" if my_h == op_h else "M")
         gf.append(my_f);   gc.append(op_f)
-        htgf.append(my_h); htgc.append(op_h)
+        if ht_known:
+            ht_r.append("G" if my_h > op_h else "B" if my_h == op_h else "M")
+            htgf.append(my_h); htgc.append(op_h)
+            ht_ok_idx.append(len(gf) - 1)
  
     n = len(ms_r)
     if n == 0:
         return {}
  
     pts5  = sum({"G": 3, "B": 1, "M": 0}[r] for r in ms_r[:5])
-    tot_gf = sum(gf); tot_ht = sum(htgf)
+    gf_k = [gf[i] for i in ht_ok_idx]; gc_k = [gc[i] for i in ht_ok_idx]
+    ht_n = len(htgf)
+    tot_gf = sum(gf_k); tot_ht = sum(htgf)
     ht_pct = round(tot_ht / tot_gf * 100, 1) if tot_gf > 0 else 45.0
-    st_gf  = [f - h for f, h in zip(gf, htgf)]
-    st_gc  = [c - h for c, h in zip(gc, htgc)]
+    st_gf  = [f - h for f, h in zip(gf_k, htgf)]
+    st_gc  = [c - h for c, h in zip(gc_k, htgc)]
     sr = ms_r[0]; sn = 0
     for r in ms_r:
         if r == sr: sn += 1
@@ -3173,8 +3180,9 @@ def parse_form(matches, tid):
         "w_avg_gf": w_avg_gf, "w_avg_gc": w_avg_gc,          # recency-weighted (recent maçlar daha ağır)
         "w_h_avg_gf": w_h_avg_gf, "w_h_avg_gc": w_h_avg_gc,  # recency-weighted, sadece iç saha maçları
         "w_a_avg_gf": w_a_avg_gf, "w_a_avg_gc": w_a_avg_gc,  # recency-weighted, sadece deplasman maçları
-        "ht_avg_gf": round(sum(htgf) / n, 2), "ht_avg_gc": round(sum(htgc) / n, 2),
-        "st_avg_gf": round(sum(st_gf) / n, 2),"st_avg_gc": round(sum(st_gc) / n, 2),
+        "ht_n": ht_n,
+        **({"ht_avg_gf": round(sum(htgf) / ht_n, 2), "ht_avg_gc": round(sum(htgc) / ht_n, 2),
+            "st_avg_gf": round(sum(st_gf) / ht_n, 2), "st_avg_gc": round(sum(st_gc) / ht_n, 2)} if ht_n else {}),
         "ht_pct": ht_pct, "st_pct": round(100 - ht_pct, 1),
         "h_avg_gf": round(h_gf / h_n, 2) if h_n else 0,
         "h_avg_gc": round(h_gc / h_n, 2) if h_n else 0, "h_n": h_n,
@@ -3200,6 +3208,7 @@ def parse_h2h(matches, home_id):
         return {}
  
     hw = aw = dr = ht_hw = ht_aw = ht_dr = 0
+    n_ht = 0
     rev21 = rev12 = revx1 = revx2 = btts = o25 = 0
     gl, ms_sc, ht_sc = [], [], []
  
@@ -3214,6 +3223,7 @@ def parse_h2h(matches, home_id):
         fa = int(ft.get("away") or 0)
  
         ht_score = m.get("score", {}).get("halfTime") or {}
+        ht_known = ht_score.get("home") is not None and ht_score.get("away") is not None
         hh = int(ht_score.get("home") or 0)
         ha = int(ht_score.get("away") or 0)
  
@@ -3226,36 +3236,39 @@ def parse_h2h(matches, home_id):
         elif my_f < op_f: aw += 1
         else:             dr += 1
  
-        if my_h > op_h:   ht_hw += 1
-        elif my_h < op_h: ht_aw += 1
-        else:             ht_dr += 1
- 
-        if my_h < op_h and my_f > op_f: rev21 += 1
-        if my_h > op_h and my_f < op_f: rev12 += 1
-        if my_h == op_h and my_f > op_f: revx1 += 1
-        if my_h == op_h and my_f < op_f: revx2 += 1
+        if ht_known:
+            n_ht += 1
+            if my_h > op_h:   ht_hw += 1
+            elif my_h < op_h: ht_aw += 1
+            else:             ht_dr += 1
+            if my_h < op_h and my_f > op_f: rev21 += 1
+            if my_h > op_h and my_f < op_f: rev12 += 1
+            if my_h == op_h and my_f > op_f: revx1 += 1
+            if my_h == op_h and my_f < op_f: revx2 += 1
  
         if my_f > 0 and op_f > 0: btts += 1
         if my_f + op_f > 2:       o25  += 1
  
         gl.append(my_f + op_f)
         ms_sc.append(f"{my_f}-{op_f}")
-        ht_sc.append(f"{my_h}-{op_h}")
+        if ht_known:
+            ht_sc.append(f"{my_h}-{op_h}")
  
     n = len(gl)
     if n == 0:
         return {}
  
     p = lambda x: round(x / n * 100, 1)
+    ph = lambda x: round(x / n_ht * 100, 1) if n_ht else 0
     return {
-        "n": n, "hw": hw, "dr": dr, "aw": aw,
+        "n": n, "n_ht": n_ht, "hw": hw, "dr": dr, "aw": aw,
         "hw_pct": p(hw), "dr_pct": p(dr), "aw_pct": p(aw),
         "ht_hw": ht_hw, "ht_dr": ht_dr, "ht_aw": ht_aw,
-        "ht_hw_pct": p(ht_hw), "ht_dr_pct": p(ht_dr), "ht_aw_pct": p(ht_aw),
-        "rev21": rev21, "rev21_pct": p(rev21),
-        "rev12": rev12, "rev12_pct": p(rev12),
-        "revx1": revx1, "revx1_pct": p(revx1),
-        "revx2": revx2, "revx2_pct": p(revx2),
+        "ht_hw_pct": ph(ht_hw), "ht_dr_pct": ph(ht_dr), "ht_aw_pct": ph(ht_aw),
+        "rev21": rev21, "rev21_pct": ph(rev21),
+        "rev12": rev12, "rev12_pct": ph(rev12),
+        "revx1": revx1, "revx1_pct": ph(revx1),
+        "revx2": revx2, "revx2_pct": ph(revx2),
         "avg_goals": round(sum(gl) / n, 2) if n else 0,
         "o25": o25, "o25_pct": p(o25),
         "btts": btts, "btts_pct": p(btts),
@@ -3326,30 +3339,32 @@ def calc_xg(tf, of, is_home):
     return round(max(0.25, min(4.5, xg)), 3)
 
 
-def calc_ht_xg(team_form, opponent_form, xg):
-    """Estimate first-half xG from both teams' observed HT attack/defence data.
+HT_GOAL_SHARE = 0.44  # Büyük liglerde gerçek maçlarda ilk yarı gol payı ≈ %44-45
 
-    Historical first-half scoring and conceding rates are blended with 43% of
-    the full-match xG. The empirical influence grows with sample size, while
-    the result is capped at 65% of full-match xG so the second-half rate remains
-    non-negative. Missing observations return None instead of a fixed default.
+
+def calc_ht_xg(team_form, opponent_form, xg):
+    """İlk yarı xG: gerçek İY gol verisi (yalnızca devre arası skoru bilinen maçlar) + lig geneli İY payı.
+
+    Devre arası verisi yoksa İY xG, maç xG'sinin lig geneli payı (%44) olarak alınır;
+    eksik veri 0 gol gibi okunmaz ve İY skor olasılıklarını çökertmez.
     """
     if not team_form or not opponent_form or xg is None:
         return None
     try:
-        n_team = int(team_form.get("n", 0) or 0)
-        n_opp = int(opponent_form.get("n", 0) or 0)
+        full_xg = float(xg)
+        baseline = full_xg * HT_GOAL_SHARE
         ht_for = team_form.get("ht_avg_gf")
         ht_against = opponent_form.get("ht_avg_gc")
-        full_xg = float(xg)
-        if n_team <= 0 or n_opp <= 0 or ht_for is None or ht_against is None:
-            return None
-        empirical = (float(ht_for) + float(ht_against)) / 2.0
-        n_eff = min(n_team, n_opp)
-        blend_w = min(0.75, n_eff / (n_eff + 5.0))
-        baseline = full_xg * 0.43
-        estimate = empirical * blend_w + baseline * (1.0 - blend_w)
-        estimate = max(0.01, min(estimate, full_xg * 0.65))
+        n_team = int(team_form.get("ht_n", 0) or 0)
+        n_opp = int(opponent_form.get("ht_n", 0) or 0)
+        if ht_for is None or ht_against is None or n_team <= 0 or n_opp <= 0:
+            estimate = baseline
+        else:
+            empirical = (float(ht_for) + float(ht_against)) / 2.0
+            n_eff = min(n_team, n_opp)
+            blend_w = min(0.70, n_eff / (n_eff + 6.0))
+            estimate = empirical * blend_w + baseline * (1.0 - blend_w)
+        estimate = max(0.05, min(estimate, full_xg * 0.65))
         return round(estimate, 3)
     except (TypeError, ValueError, OverflowError):
         return None
@@ -3424,6 +3439,7 @@ def compute_joint_score_model(hx, ax, h_htxg, a_htxg):
     ht_mat = score_mat(h_htxg, a_htxg, mx)
     sh_mat = score_mat(h_2hxg, a_2hxg, mx)
     ms_accum = {}
+    kg_accum = {"VV": 0.0, "VY": 0.0, "YV": 0.0, "YY": 0.0}
     combo_accum = {f"{iy}/{ms}": 0.0 for iy in ("1", "X", "2") for ms in ("1", "X", "2")}
 
     def _result(hg, ag):
@@ -3437,6 +3453,9 @@ def compute_joint_score_model(hx, ax, h_htxg, a_htxg):
             key = (final_h, final_a)
             ms_accum[key] = ms_accum.get(key, 0.0) + p_joint
             combo_accum[f"{iy_result}/{_result(final_h, final_a)}"] += p_joint
+            _iy_kg = hh > 0 and ha > 0
+            _ms_kg = final_h > 0 and final_a > 0
+            kg_accum[("V" if _iy_kg else "Y") + ("V" if _ms_kg else "Y")] += p_joint
 
     total_ms = sum(ms_accum.values())
     if total_ms > 0:
@@ -3448,6 +3467,8 @@ def compute_joint_score_model(hx, ax, h_htxg, a_htxg):
         combo_accum = {k: v * 100.0 / total_combo for k, v in combo_accum.items()}
     combo_accum = {k: round(v, 6) for k, v in combo_accum.items()}
 
+    _tkg = sum(kg_accum.values())
+    kg_combo = {k: round(v * 100.0 / _tkg, 6) for k, v in kg_accum.items()} if _tkg > 0 else {}
     _, ht_h_cov = _poisson_1d(h_htxg, mx)
     _, ht_a_cov = _poisson_1d(a_htxg, mx)
     _, sh_h_cov = _poisson_1d(h_2hxg, mx)
@@ -3459,6 +3480,7 @@ def compute_joint_score_model(hx, ax, h_htxg, a_htxg):
         "ht_mat": ht_mat,
         "second_half_mat": sh_mat,
         "combos": combo_accum,
+        "kg_combo": kg_combo,
         "rev21": combo_accum.get("2/1", 0.0),
         "rev12": combo_accum.get("1/2", 0.0),
         "ht_xg_home": round(h_htxg, 3),
@@ -3502,6 +3524,11 @@ def compute_stats(ms_mat, ht_mat, joint_model=None):
     kg = _sum_pct(ms_mat, lambda h, a: h > 0 and a > 0)
     # İY KG VAR yalnızca İLK YARI skor matrisinden; MS KG VAR yalnızca MAÇ SONU matrisinden.
     ht_kg = _sum_pct(ht_mat, lambda h, a: h > 0 and a > 0)
+    _kgc = (joint_model or {}).get("kg_combo") or {}
+    if _kgc:
+        kg_vv, kg_vy, kg_yv, kg_yy = (_kgc.get("VV", 0.0), _kgc.get("VY", 0.0), _kgc.get("YV", 0.0), _kgc.get("YY", 0.0))
+    else:  # İY KG VAR ⇒ MS KG VAR olduğundan tablo tekil olasılıklardan da türetilebilir
+        kg_vv, kg_vy, kg_yv, kg_yy = ht_kg, 0.0, max(0.0, kg - ht_kg), max(0.0, 100.0 - kg)
     ht_o05 = _sum_pct(ht_mat, lambda h, a: h + a > 0)
     ht_o15 = _sum_pct(ht_mat, lambda h, a: h + a > 1)
     ht_o25 = _sum_pct(ht_mat, lambda h, a: h + a > 2)
@@ -3521,6 +3548,7 @@ def compute_stats(ms_mat, ht_mat, joint_model=None):
         "kg": round(kg, 2), "kgy": round(max(0.0, 100 - kg), 2),
         "ms_kg": round(kg, 2), "ms_kgy": round(max(0.0, 100 - kg), 2),
         "ht_kg": round(ht_kg, 2), "ht_kgy": round(max(0.0, 100 - ht_kg), 2),
+        "kg_vv": round(kg_vv, 2), "kg_vy": round(kg_vy, 2), "kg_yv": round(kg_yv, 2), "kg_yy": round(kg_yy, 2),
         "rev21": round(joint_model.get("rev21", combos_dict.get("2/1", 0.0)), 3) if joint_model else round(combos_dict.get("2/1", 0.0), 3),
         "rev12": round(joint_model.get("rev12", combos_dict.get("1/2", 0.0)), 3) if joint_model else round(combos_dict.get("1/2", 0.0), 3),
         "coverage_pct": joint_model.get("coverage_pct", 100.0) if joint_model else 100.0,
@@ -4224,15 +4252,20 @@ def fetch_odds_api_btts_market(api_key, sport_key, event_id):
 
 
 def _af_btts_from_odds(odds_data):
-    """API-Football /odds yanıtından MS KG (bet 8) ve İY KG (bet 34) oranlarını ayıklar."""
-    ms_rows, iy_rows = [], []
+    """API-Football /odds: MS KG (bet 8), İY KG (bet 34) ve varsa İY KG / MS KG birleşik pazarı."""
+    ms_rows, iy_rows, combo_rows = [], [], []
     for item in odds_data or []:
         for bm in (item.get("bookmakers", []) or []):
             title = bm.get("name", "API-Football")
             for bet in (bm.get("bets", []) or []):
                 name = " ".join(str(bet.get("name", "")).lower().replace("to score", "score").split())
                 bid = bet.get("id")
-                if (bid == 8 and "both teams" in name) or name == "both teams score":
+                is_combo = ("both teams" in name and "second half" not in name
+                            and any(t in name for t in ("half time/full time", "halftime/fulltime", "ht/ft",
+                                                        "first half/full", "1st half/full", "half/full")))
+                if is_combo:
+                    target = combo_rows
+                elif (bid == 8 and "both teams" in name) or name == "both teams score":
                     target = ms_rows
                 elif ((bid == 34 and "both teams" in name)
                       or name in ("both teams score - first half", "both teams score first half",
@@ -4242,21 +4275,29 @@ def _af_btts_from_odds(odds_data):
                     continue
                 prices = {}
                 for v in (bet.get("values", []) or []):
-                    side = _btts_side(v.get("value"))
                     odd = _safe_float(v.get("odd"))
-                    if side and odd and odd > 1.0:
-                        prices[side] = odd
+                    if not odd or odd <= 1.0:
+                        continue
+                    raw = str(v.get("value", ""))
+                    if target is combo_rows:
+                        parts = [x.strip() for x in raw.split("/")]
+                        sides = [_btts_side(x) for x in parts] if len(parts) == 2 else []
+                        if len(sides) == 2 and all(sides):
+                            prices[f"{sides[0]}/{sides[1]}"] = odd
+                    else:
+                        side = _btts_side(raw)
+                        if side:
+                            prices[side] = odd
                 if prices:
                     target.append((title, prices))
-    ms_s = _summarize_special_market(ms_rows, 2) if ms_rows else None
-    iy_s = _summarize_special_market(iy_rows, 2) if iy_rows else None
-    return (ms_s if ms_s and ms_s.get("available") else None,
-            iy_s if iy_s and iy_s.get("available") else None)
+    summ = lambda rows: (_summarize_special_market(rows, 2) if rows else None)
+    ok = lambda x: x if x and x.get("available") else None
+    return ok(summ(ms_rows)), ok(summ(iy_rows)), ok(summ(combo_rows))
 
 
 def get_btts_market_odds(odds_api_key, sport_key, event_id, af_key=None, af_fixture_id=None):
-    """İY KG ve MS KG için GERÇEK oranları mevcut sağlayıcılardan toplar; bulunamazsa None bırakır."""
-    out = {"ms": None, "iy": None, "notes": []}
+    """İY KG / MS KG ve birleşik İY KG–MS KG için GERÇEK oranları mevcut sağlayıcılardan toplar."""
+    out = {"ms": None, "iy": None, "combo": None, "notes": []}
     if odds_api_key and sport_key and event_id:
         res = fetch_odds_api_btts_market(odds_api_key, sport_key, event_id)
         if res.get("available") and res.get("summary"):
@@ -4265,17 +4306,18 @@ def get_btts_market_odds(odds_api_key, sport_key, event_id, af_key=None, af_fixt
             out["notes"].append(f"MS KG — The Odds API: {res['reason']}")
     if af_key and af_fixture_id and not _af_is_suspended(af_key):
         try:
-            ms_s, iy_s = _af_btts_from_odds(af_get("odds", {"fixture": af_fixture_id}, af_key))
+            ms_s, iy_s, combo_s = _af_btts_from_odds(af_get("odds", {"fixture": af_fixture_id}, af_key))
         except Exception:
-            ms_s = iy_s = None
+            ms_s = iy_s = combo_s = None
         if out["ms"] is None and ms_s:
             out["ms"] = dict(ms_s, source="API-Football")
         if iy_s:
             out["iy"] = dict(iy_s, source="API-Football")
-    if out["ms"] is None:
-        out["notes"].append("MS KG oranı mevcut sağlayıcılarda bulunamadı.")
-    if out["iy"] is None:
-        out["notes"].append("İY KG oranı mevcut sağlayıcılarda bulunamadı (yalnızca API-Football sunabilir).")
+        if combo_s:
+            out["combo"] = dict(combo_s, source="API-Football")
+    if out["combo"] is None:
+        out["notes"].append("İY KG / MS KG birleşik pazar oranı mevcut sağlayıcılarda bulunamadı"
+                            + (" (eşdeğer tekil pazar oranı kullanıldı)." if (out["iy"] or out["ms"]) else "."))
     return out
 
 
@@ -6113,85 +6155,104 @@ def _market_risk_level(pct, has_odds, edge, ev, form_ok, coverage_ok):
 
 
 def build_btts_market_rows(stats, btts_odds, hf, af, h2h, pattern_data=None):
-    """İY KG VAR / İY KG YOK / MS KG VAR / MS KG YOK — dört ayrı, birbirinin yerine kullanılmayan pazar."""
-    if (not stats or not stats.get("model_available", False)
-            or stats.get("ht_kg") is None or stats.get("ms_kg") is None):
+    """İddaa 'İlk Yarı KG / Maç Sonu KG' birleşik pazarı (tek bahis).
+
+    İlk yarıda atılan gol maç sonunda silinmez: İY KG VAR ⇒ MS KG VAR. Bu yüzden
+    İY KG VAR / MS KG VAR = İY KG VAR olayıdır, İY KG VAR / MS KG YOK imkânsızdır.
+    Olasılıklar ortak (İY→2Y→MS) skor modelinden gelir.
+    """
+    if (not stats or not stats.get("model_available", False) or stats.get("kg_vv") is None):
         return []
     n_h = hf.get("n", 0) if hf else 0
     n_a = af.get("n", 0) if af else 0
     form_ok = min(n_h, n_a) >= 5
     coverage_ok = float(stats.get("coverage_pct", 0) or 0) >= 99.0
+    hist_iy = hist_ms = None
+    if pattern_data and pattern_data.get("n", 0) >= 30:
+        hist_iy = pattern_data.get("hist_ht_btts")
+        hist_ms = pattern_data.get("hist_btts")
     defs = [
-        ("İY KG VAR", "iy", "yes", stats["ht_kg"], "hist_ht_btts", False),
-        ("İY KG YOK", "iy", "no", stats["ht_kgy"], "hist_ht_btts", True),
-        ("MS KG VAR", "ms", "yes", stats["ms_kg"], "hist_btts", False),
-        ("MS KG YOK", "ms", "no", stats["ms_kgy"], "hist_btts", True),
+        ("İY KG VAR / MS KG VAR", "vv", stats["kg_vv"], "yes/yes", ("iy", "yes"),
+         hist_iy),
+        ("İY KG YOK / MS KG VAR", "yv", stats["kg_yv"], "no/yes", None,
+         (hist_ms - hist_iy) if (hist_iy is not None and hist_ms is not None) else None),
+        ("İY KG YOK / MS KG YOK", "yy", stats["kg_yy"], "no/no", ("ms", "no"),
+         (100.0 - hist_ms) if hist_ms is not None else None),
     ]
     rows = []
-    for label, period, side, pct, hist_key, invert in defs:
+    for label, code, pct, combo_key, equiv, hist in defs:
         pct = max(0.0, min(100.0, float(pct or 0.0)))
-        summ = btts_odds.get(period) if isinstance(btts_odds, dict) else None
-        odds = book = market_pct = None
-        if isinstance(summ, dict) and summ.get("available"):
-            _o = summ.get("best_odds", {}).get(side)
-            try:
-                if _o is not None and math.isfinite(float(_o)) and float(_o) > 1.0:
-                    odds = float(_o)
-                    book = summ.get("best_book", {}).get(side)
-            except (TypeError, ValueError):
-                odds = None
-            _mp = summ.get("consensus_pct", {}).get(side)
-            if _mp is not None:
-                market_pct = round(float(_mp), 2)
+        odds = book = market_pct = source = None
+        equivalent = False
+        combo = btts_odds.get("combo") if isinstance(btts_odds, dict) else None
+        if isinstance(combo, dict) and combo.get("available"):
+            _o = combo.get("best_odds", {}).get(combo_key)
+            if _o and float(_o) > 1.0:
+                odds = float(_o); book = combo.get("best_book", {}).get(combo_key); source = combo.get("source")
+                _mp = combo.get("consensus_pct", {}).get(combo_key)
+                market_pct = round(float(_mp), 2) if _mp is not None else None
+        if odds is None and equiv and isinstance(btts_odds, dict):
+            summ = btts_odds.get(equiv[0])
+            if isinstance(summ, dict) and summ.get("available"):
+                _o = summ.get("best_odds", {}).get(equiv[1])
+                if _o and float(_o) > 1.0:
+                    odds = float(_o); book = summ.get("best_book", {}).get(equiv[1]); source = summ.get("source")
+                    equivalent = True
+                    _mp = summ.get("consensus_pct", {}).get(equiv[1])
+                    market_pct = round(float(_mp), 2) if _mp is not None else None
         edge = round(pct - market_pct, 2) if market_pct is not None else None
         ev = round((pct / 100.0 * odds - 1.0) * 100.0, 2) if odds else None
         risk, emoji, cls = _market_risk_level(pct, odds is not None, edge, ev, form_ok, coverage_ok)
-        reasons = [f"Model %{pct:.1f} ({'ilk yarı' if period == 'iy' else 'maç sonu'} skor matrisi)"]
-        reasons.append("Gerçek oran bulundu" if odds else "Gerçek oran bulunamadı — EV/piyasa hesaplanmadı")
+        reasons = [f"Model %{pct:.1f} (ortak İY→MS skor modeli)"]
+        reasons.append(("Eşdeğer tekil pazar oranı kullanıldı" if equivalent else "Gerçek oran bulundu")
+                       if odds else "Gerçek oran bulunamadı — EV/piyasa hesaplanmadı")
         if not form_ok:
             reasons.append(f"Form örneklemi az ({n_h}/{n_a})")
         if not coverage_ok:
             reasons.append("Skor kapsamı yetersiz")
-        if pattern_data and pattern_data.get("n", 0) >= 30 and hist_key in pattern_data:
-            _h = float(pattern_data[hist_key])
-            _h = 100.0 - _h if invert else _h
-            reasons.append(f"Geçmiş benzer maçlarda %{_h:.0f} (n={pattern_data['n']})")
+        if hist is not None:
+            reasons.append(f"Geçmiş benzer maçlarda %{float(hist):.0f} (n={pattern_data['n']})")
         rows.append({
-            "market": label, "period": period, "side": side, "pct": round(pct, 2),
+            "market": label, "code": code, "pct": round(pct, 2),
             "odds": odds, "book": book, "market_pct": market_pct, "edge": edge, "ev": ev,
             "label": risk, "emoji": emoji, "cls": cls, "reasons": reasons,
-            "source": (summ or {}).get("source") if odds else None,
+            "source": source, "equivalent": equivalent,
         })
     return rows
 
 
 def render_btts_panel(stats, btts_odds, hf, af, h2h, pattern_data=None):
-    """Analiz ekranında dört KG pazarını ayrı satırlarda gösterir."""
-    st.markdown("#### ⚽ KG VAR / KG YOK — İlk Yarı ve Maç Sonu (ayrı pazarlar)")
+    """Analiz ekranı: İddaa'daki birleşik İY KG / MS KG pazarı."""
+    st.markdown("#### ⚽ İlk Yarı KG / Maç Sonu KG (İddaa birleşik pazar)")
     rows = build_btts_market_rows(stats, btts_odds, hf, af, h2h, pattern_data)
     if not rows:
         st.info("Skor modeli yok; KG pazarları hesaplanmadı.")
         return
     table = []
     for r in rows:
+        src = "—"
+        if r["book"]:
+            src = f"{r['book']} ({r['source']})" + (" · eşdeğer tekil pazar" if r["equivalent"] else "")
         table.append({
             "Pazar": r["market"],
             "Model olasılığı %": f"{r['pct']:.2f}",
             "Gerçek bahis oranı": f"{r['odds']:.2f}" if r["odds"] else "Bulunamadı",
-            "Oran kaynağı": (f"{r['book']} ({r['source']})" if r["book"] else "—"),
+            "Oran kaynağı": src,
             "Piyasa olasılığı %": f"{r['market_pct']:.2f}" if r["market_pct"] is not None else "Bulunamadı",
             "Fark (puan)": f"{r['edge']:+.2f}" if r["edge"] is not None else "—",
             "Beklenen değer (EV) %": f"{r['ev']:+.2f}" if r["ev"] is not None else "Hesaplanamadı",
             "Güven / Risk": f"{r['emoji']} {r['label']}",
         })
     st.dataframe(pd.DataFrame(table), use_container_width=True, hide_index=True)
+    st.caption(f"Tekil model olasılıkları (bilgi): İY KG VAR %{stats.get('ht_kg', 0)} · MS KG VAR %{stats.get('ms_kg', 0)}. "
+               "İY KG VAR / MS KG YOK imkânsızdır (ilk yarıda atılan gol silinmez); "
+               "bu yüzden 'İY KG VAR / MS KG VAR' olasılığı İY KG VAR ile aynıdır.")
     notes = (btts_odds or {}).get("notes") if isinstance(btts_odds, dict) else None
     if btts_odds is None:
-        st.caption("KG oranları çekilmedi. Kenar çubuğunda 'özel pazar oranlarını çek' seçeneğini açın; oran yoksa uydurulmaz.")
+        st.caption("KG oranları çekilmedi. Kenar çubuğunda özel pazar oranlarını açın; oran yoksa uydurulmaz.")
     elif notes:
         st.caption(" · ".join(notes))
-    st.caption("İY KG ilk yarı skor matrisinden, MS KG maç sonu skor matrisinden ayrı hesaplanır; biri diğerinin yerine kullanılmaz. "
-               "KG YOK = 100 − KG VAR. EV kalibre edilmemiş model olasılığına dayanır; kâr garantisi değildir.")
+    st.caption("EV kalibre edilmemiş model olasılığına dayanır; kâr garantisi değildir.")
 
 
 def render_special_market_panel(score_model, special_odds):
@@ -8140,8 +8201,7 @@ def _combined_caption(picks):
 
 # ── KG SÜRPRİZ KUPONU: İY KG VAR / MS KG VAR ayrı seçilebilir bahisler ──
 _KG_COUPON_MARKETS = {
-    "İY KG VAR": "iy_kg",
-    "MS KG VAR": "ms_kg",
+    "İY KG VAR / MS KG VAR": "kg_combo",
     "İY skorları (2-1, 1-2, 2-2)": "İY",
     "İY/MS dönüş (1/2, 2/1)": "İY/MS",
     "MS yüksek skor (3-3, 4+ gol)": "MS",
@@ -8157,7 +8217,7 @@ def _kg_coupon_candidates(d, selected):
     out = []
     btts_rows = {r["market"]: r for r in build_btts_market_rows(
         stats, d.get("btts_odds"), d.get("hf", {}), d.get("af", {}), d.get("h2h", {}), d.get("pattern_data"))}
-    for label, code in (("İY KG VAR", "iy_kg"), ("MS KG VAR", "ms_kg")):
+    for label, code in (("İY KG VAR / MS KG VAR", "kg_combo"),):
         if code in selected and label in btts_rows:
             r = btts_rows[label]
             out.append({"pick": label, "pct": r["pct"], "odds": r["odds"], "market_pct": r["market_pct"],
@@ -8336,7 +8396,7 @@ def render_coupon_section(mdata):
         if not selected_k:
             st.info("En az bir bahis türü seçin.")
         else:
-            st.caption("Her fikstürden yalnızca bir seçim alınır. İY KG VAR ve MS KG VAR ayrı seçeneklerdir; "
+            st.caption("Her fikstürden yalnızca bir seçim alınır. İY KG VAR / MS KG VAR tek birleşik bahistir (İddaa pazarı); "
                        "oran yalnızca mevcut sağlayıcılardan gelirse gösterilir, yoksa 'Oran bulunamadı' yazılır.")
             for mode, sub in zip(_KG_COUPON_MODES, st.tabs(list(_KG_COUPON_MODES))):
                 with sub:
