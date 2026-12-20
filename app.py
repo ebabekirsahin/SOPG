@@ -63,11 +63,13 @@ import os
 _SECRET_LOAD_ERROR = None
 _SECRET_STATUS = {}
 
-# Kullanıcının daha önce sağladığı anahtarlar. Güvenlik için mümkünse Streamlit Secrets
-# veya ortam değişkenlerine taşıyın; bu dosyayı herkese açık depoda paylaşmayın.
+# Kullanıcının yüklediği önceki dosyadaki API anahtarları. Dosyayı herkese açık paylaşmayın.
 _EMBEDDED_KEY_FALLBACKS = {
-    "API_NINJAS_KEY": "eUYzQmwZn50DuC1bkOAOWcca4dTJrAciSvLKBgi8",
-    "HIGHLIGHTLY_KEY": "a315cfc1-a927-4e2d-ab92-599d718813bb",
+    'AF_KEY': 'b30caea6f2a4c305ff317308de0b917d',
+    'FD_KEY': '5cc88bf0dbac4fb699482886eb4c2270',
+    'ODDS_API_KEY': 'de214473cadeb7c7589026555786d8d9',
+    'API_NINJAS_KEY': 'eUYzQmwZn50DuC1bkOAOWcca4dTJrAciSvLKBgi8',
+    'HIGHLIGHTLY_KEY': 'a315cfc1-a927-4e2d-ab92-599d718813bb',
 }
 
 
