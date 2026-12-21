@@ -66,17 +66,14 @@ _SECRET_STATUS = {}
 # API anahtarları kaynak koduna gömülmez. Streamlit Cloud → Manage app → Settings → Secrets
 # veya ortam değişkenleri üzerinden eklenmelidir. Sohbette/kodda açığa çıkan anahtarları yenileyin.
 _EMBEDDED_KEY_FALLBACKS = {
-    # Not: Bu anahtarlar kaynak kodunda açıkça görünür. Depoyu/paylaşımı özel tutun.
-    # API-Football hesabı askıya alınmışsa bu anahtar otomatik olarak atlanır.
-    "AF_KEY": "b30caea6f2a4c305ff317308de0b917d",
-    "FD_KEY": "5cc88bf0dbac4fb699482886eb4c2270",
-    # Kullanıcının sağladığı org_ değeri Groq API anahtarı değil, organizasyon kimliğidir.
-    # Kod bu değeri güvenli biçimde algılar ve Groq çağrılarında kullanmaz.
-    "GROQ_KEY": "org_01m8ph35nnexcvq7h6g9bqtwae",
-    "ODDS_API_KEY": "de214473cadeb7c7589026555786d8d9",
-    "API_NINJAS_KEY": "eUYzQmwZn50DuC1bkOAOWcca4dTJrAciSvLKBgi8",
-    "HIGHLIGHTLY_KEY": "a315cfc1-a927-4e2d-ab92-599d718813bb",
-    # Ayrı bir RapidAPI anahtarı verilmediği için boş bırakıldı.
+    # Güvenlik: sohbette/kaynak dosyasında açığa çıkan eski anahtarlar kullanılmaz.
+    # Yeni anahtarları Streamlit Secrets veya ortam değişkenlerine ekleyin.
+    "AF_KEY": "",
+    "FD_KEY": "",
+    "GROQ_KEY": "",
+    "ODDS_API_KEY": "",
+    "API_NINJAS_KEY": "",
+    "HIGHLIGHTLY_KEY": "",
     "RAPIDAPI_KEY": "",
 }
 
@@ -996,8 +993,12 @@ def ninjas_fixtures(_key, league_code, date_str):
 
 def _ninjas_normalize_match(m, league_code=None):
     status = str(m.get("status", "scheduled")).lower()
-    status_map = {"scheduled": "SCHEDULED", "in_progress": "IN_PLAY", "final": "FINISHED",
-                  "postponed": "POSTPONED", "canceled": "CANCELLED", "suspended": "SUSPENDED"}
+    status_map = {"scheduled": "SCHEDULED", "not_started": "SCHEDULED",
+                  "in_progress": "IN_PLAY", "live": "IN_PLAY",
+                  "final": "FINISHED", "finished": "FINISHED", "completed": "FINISHED",
+                  "ft": "FINISHED", "aet": "FINISHED", "pen": "FINISHED",
+                  "postponed": "POSTPONED", "canceled": "CANCELLED", "cancelled": "CANCELLED",
+                  "suspended": "SUSPENDED", "abandoned": "CANCELLED"}
     ps = m.get("period_scores") or {}
     psh, psa = ps.get("home") or [], ps.get("away") or []
     league_value = m.get("league") or {}
@@ -1030,21 +1031,52 @@ def _ninjas_normalize_match(m, league_code=None):
 
 @st.cache_data(ttl=1800, show_spinner=False)
 def ninjas_team_matches(_key, team_id, n):
+    """API Ninjas takım geçmişi. Sezon sınırında boş dönmemesi için bu ve
+    önceki sezon/yıl denenir; her istekte yalnızca sağlayıcının kendi team_id'si kullanılır."""
     if not _key or not team_id:
         return []
-    try:
-        import datetime as _dt
-        r = requests.get(f"{API_NINJAS_BASE}/soccermatches",
-                         headers={"X-Api-Key": _key},
-                         params={"team": team_id, "season": _dt.date.today().year, "offset": 0}, timeout=20)
-        if r.status_code != 200:
-            return []
-        rows = [_ninjas_normalize_match(x) for x in r.json() if isinstance(x, dict)]
-        rows = [x for x in rows if x.get("status") == "FINISHED"]
-        rows.sort(key=lambda x: x.get("utcDate", ""), reverse=True)
-        return rows[:n]
-    except Exception:
-        return []
+    import datetime as _dt
+    current_year = _dt.date.today().year
+    collected = {}
+    for season in (current_year, current_year - 1):
+        # API Ninjas offset tabanlı sayfalama sunar; ilk 100 kayıttan sonra
+        # daha eski maçlar gerekiyorsa ikinci sayfa da denenir.
+        for offset in (0, 100):
+            try:
+                r = requests.get(
+                    f"{API_NINJAS_BASE}/soccermatches",
+                    headers={"X-Api-Key": _key},
+                    params={"team": team_id, "season": season, "offset": offset},
+                    timeout=20,
+                )
+                if r.status_code != 200:
+                    _record_provider_diagnostic("API Ninjas takım formu", f"HTTP {r.status_code}",
+                                                f"team_id={team_id}, season={season}, offset={offset}")
+                    break
+                payload = r.json()
+                if not isinstance(payload, list) or not payload:
+                    break
+                for item in payload:
+                    if not isinstance(item, dict):
+                        continue
+                    row = _ninjas_normalize_match(item)
+                    # Aynı maçı iki sezon sorgusu/offset tekrar döndürürse tekilleştir.
+                    key = str(row.get("id") or (row.get("utcDate"),
+                               row.get("homeTeam", {}).get("name"),
+                               row.get("awayTeam", {}).get("name")))
+                    collected[key] = row
+                if len(payload) < 100:
+                    break
+            except requests.exceptions.Timeout:
+                _record_provider_diagnostic("API Ninjas takım formu", "zaman aşımı",
+                                            f"team_id={team_id}, season={season}")
+                break
+            except Exception as exc:
+                _record_provider_diagnostic("API Ninjas takım formu", type(exc).__name__)
+                break
+    rows = [x for x in collected.values() if x.get("status") == "FINISHED"]
+    rows.sort(key=lambda x: x.get("utcDate", ""), reverse=True)
+    return rows[:n]
 
 
 @st.cache_data(ttl=3600, show_spinner=False)
@@ -7908,6 +7940,14 @@ if fetch_btn:
         # (API limiti/hata) bunu sessizce 1.2 varsayılan xG'ye gömüp her
         # maçı aynı gösterme; açıkça işaretle ki kullanıcı fark etsin.
         _form_missing = (not hf) or (not af)
+        _form_debug = {
+            "source": _match_data_source,
+            "home_team_id": hid, "away_team_id": aid,
+            "home_finished_matches": int((hf or {}).get("n", 0)),
+            "away_finished_matches": int((af or {}).get("n", 0)),
+            "reason": ("Ev sahibi takımın geçmiş maçları bulunamadı" if not hf else
+                       "Deplasman takımının geçmiş maçları bulunamadı" if not af else ""),
+        }
         h_s=find_standing(standings,hid)
         a_s=find_standing(standings,aid)
         h_sc=find_scorer(scorers,hid)
@@ -8049,6 +8089,7 @@ if fetch_btn:
             "league_season": _m_season,
             "data_quality": _m_dq,
             "form_missing": _form_missing,
+            "form_debug": _form_debug,
         }
     bar.progress(1.0)
     time.sleep(0.3)
@@ -8069,7 +8110,12 @@ if all_btn:
             an=d["match"]["awayTeam"]["name"]
             bar2.progress(i/len(items),text=f"({i+1}/{len(items)}) {hn}–{an}")
             if d.get("form_missing") or not d.get("prompt"):
-                st.info(f"{hn}–{an}: veri yetersiz, model tahmini atlandı.")
+                _fd = d.get("form_debug", {})
+                _why = _fd.get("reason") or "Model için gerekli takım formu oluşturulamadı"
+                _src = _fd.get("source", "bilinmiyor")
+                _hc = _fd.get("home_finished_matches", 0)
+                _ac = _fd.get("away_finished_matches", 0)
+                st.warning(f"{hn}–{an}: {_why}. Kaynak: {_src}; bitmiş maç sayısı: {hn}={_hc}, {an}={_ac}.")
                 continue
             result = groq_call(d["prompt"])
             st.session_state.analyses[mid] = result
