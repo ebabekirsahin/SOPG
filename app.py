@@ -8644,9 +8644,24 @@ _SURPRISE_GROUPS = {
 }
 
 
+_COMMON_SCORES = {(0, 0), (1, 0), (0, 1), (1, 1), (2, 1), (1, 2)}
+
+
+def standout_score(top_ms, min_pct=5.0, skip=()):
+    """Maça özgü skor: ortalama bir maça (1,45-1,15 gol) göre belirgin biçimde öne çıkan skor;
+    hem artış hem olasılığın kendisi sayılır, böylece 5-0 gibi uç skorlara kaymaz.
+    En olası skor neredeyse her maçta 1-1, 1-0 veya 2-1 çıktığı için maçları ayırt etmez."""
+    rows = [(float(p), h, a) for (h, a), p in top_ms or [] if (h, a) not in skip]
+    good = [r for r in rows if r[0] >= min_pct] or sorted(rows, reverse=True)[:1]
+    if not good:
+        return None
+    pct, h, a = max(good, key=lambda r: r[0] * math.log(max(r[0], 1e-9) / max(poi(1.45, r[1]) * poi(1.15, r[2]) * 100.0, 1e-6)))
+    return h, a, pct
+
+
 def rank_surprises(pool, high_scoring=False):
     """Her sürpriz türü için maçları modelin olasılığına göre kendi içinde sıralar.
-    Maç skorunda her maçın en olası skoru (istenirse 4+ gollü skoru) alınır."""
+    Maç skorunda sıradan skorlar (0-0, 1-0, 0-1, 1-1, 2-1, 1-2) dışındaki, maça özgü skor alınır."""
     out = {code: [] for codes in _SURPRISE_GROUPS.values() for code in codes}
     for name, _home, _away, d in pool:
         combos = dict(d.get("stats", {}).get("combos", []))
@@ -8654,10 +8669,10 @@ def rank_surprises(pool, high_scoring=False):
             out[f"İY {h}-{a}"].append((score_probability(d.get("top_ht", []), h, a), name, f"İY {h}-{a}"))
         for code in ("2/1", "1/2"):
             out[f"İY/MS {code}"].append((float(combos.get(code, 0) or 0), name, f"İY/MS {code}"))
-        scores = [(float(p), h, a) for (h, a), p in d.get("top_ms", []) if not high_scoring or h + a >= 4]
-        if scores:
-            p, h, a = max(scores)
-            out["MS"].append((p, name, f"MS {h}-{a}"))
+        rows = [x for x in d.get("top_ms", []) if not high_scoring or sum(x[0]) >= 4]
+        best = standout_score(rows, 3.0 if high_scoring else 5.0, _COMMON_SCORES)
+        if best:
+            out["MS"].append((best[2], name, f"MS {best[0]}-{best[1]}"))
     return {code: [{"match": n, "pick": k, "pct": p} for p, n, k in sorted(rows, key=lambda r: -r[0]) if p > 0]
             for code, rows in out.items()}
 
@@ -9041,7 +9056,7 @@ def render_coupon_section(mdata):
                     st.markdown(f"**{g}**")
                     for col, c in zip(st.columns(3), _SURPRISE_GROUPS[g]):
                         with col:
-                            st.caption("En olası skorlar" if c == "MS" else _iddaa_market(c))
+                            st.caption("Maç skoru (sıradan skorlar hariç)" if c == "MS" else _iddaa_market(c))
                             st.dataframe(pd.DataFrame([{"Maç": r["match"], "%": round(r["pct"], 1),
                                                         **({"Skor": r["pick"][3:]} if c == "MS" else {})} for r in ranked[c][:5]]),
                                          hide_index=True, use_container_width=True)
@@ -9176,13 +9191,16 @@ def render_match_summary(d):
     st.caption(f"{_when_text(m)} · {d.get('league_name', '')} · Veri: {d.get('veri', '')}")
     combos = dict(st_.get("combos", []))
     ht = lambda h, a: score_probability(d.get("top_ht", []), h, a)
-    best = d["top_ms"][0] if d.get("top_ms") else ((0, 0), 0)
+    best = standout_score(d.get("top_ms")) or (0, 0, 0)
     groups = (
         (("Maç sonucu 1", st_.get("p1", 0)), ("Beraberlik X", st_.get("px", 0)), ("Maç sonucu 2", st_.get("p2", 0)),
-         ("2,5 Üst", st_.get("u25", 0)), ("Karşılıklı gol", st_.get("kg", 0)), (f"En olası skor {best[0][0]}-{best[0][1]}", best[1])),
+         ("2,5 Üst", st_.get("u25", 0)), ("Karşılıklı gol", st_.get("kg", 0)), (f"Öne çıkan skor {best[0]}-{best[1]}", best[2])),
         (("İlk yarı 2-1", ht(2, 1)), ("İlk yarı 1-2", ht(1, 2)), ("İlk yarı 2-2", ht(2, 2)),
          ("Dönüş 2/1", combos.get("2/1", 0)), ("Dönüş 1/2", combos.get("1/2", 0)), ("6+ gol", st_.get("u6", 0))),
     )
+    top = ", ".join(f"{h}-{a} (%{p:.0f})" for (h, a), p in d.get("top_ms", [])[:5])
+    if d.get("hxg") is not None:
+        st.caption(f"Beklenen gol: {d['hxg']:.1f} - {d['axg']:.1f} · En sık skorlar: {top}")
     for group in groups:
         stat_grid([(label, f"%{float(value or 0):.1f}") for label, value in group])
 
@@ -9214,7 +9232,7 @@ with tab_scan:
     if not _has_data:
         st.info(_START_HINT)
     else:
-        st.caption("Sütun başlığına tıklayarak sıralayabilirsin. Yüzdeler modelin hesapladığı olasılıklardır.")
+        st.caption("Sütun başlığına tıklayarak sıralayabilirsin. Öne çıkan skor: bu maçta ortalama bir maça göre daha çok beklenen skor.")
         _screen_rows = []
         for _mid, _d in st.session_state.mdata.items():
             _m = _d["match"]
@@ -9248,7 +9266,8 @@ with tab_scan:
                 "Lig": f"{_TR_COUNTRY.get(_d.get('league_country'), _d.get('league_country', ''))} · {_d.get('league_name', '')}",
                 "Maç": f"{_hn} — {_an}",
                 "İY 2-1 %": _ht21, "İY 1-2 %": _ht12, "İY 2-2 %": _ht22,
-                "En olası skor": ("%d-%d (%%%.0f)" % (*_d["top_ms"][0][0], _d["top_ms"][0][1]) if _d.get("top_ms") else "—"),
+                "Beklenen gol": (f"{_d['hxg']:.1f} - {_d['axg']:.1f}" if _d.get("hxg") is not None else "—"),
+            "Öne çıkan skor": ("%d-%d (%%%.0f)" % _so if (_so := standout_score(_d.get("top_ms"))) else "—"),
                 "MS 3-3 %": round(_ms33, 3),
                 "Dönüş 2/1 %": _rev21, "Dönüş 1/2 %": _rev12,
                 "En Güçlü Bahis": (f"{_top_pick['market']} (%{_top_pick['pct']:.0f})"
