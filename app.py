@@ -57,8 +57,22 @@ def calc_live_minute(m):
 
 from datetime import date
 
-st.set_page_config(page_title="⚽ BetAnalyst Pro", page_icon="⚽",
-                   layout="wide", initial_sidebar_state="expanded")
+st.set_page_config(page_title="BetAnalyst Pro", page_icon="⚽",
+                   layout="wide", initial_sidebar_state="auto")
+
+# Kartlar koyu zeminli; açık temada yazılar okunmuyordu. Tema bir kez ayarlanır, sayfa yenilenir.
+_THEME = {"theme.base": "dark", "theme.primaryColor": "#00c48c", "theme.backgroundColor": "#0b1220",
+          "theme.secondaryBackgroundColor": "#14203a", "theme.textColor": "#e6edf5"}
+if st.get_option("theme.base") != "dark":
+    try:
+        from streamlit import config as _st_config
+        for _k, _v in _THEME.items():
+            _st_config.set_option(_k, _v)
+    except Exception:
+        pass
+    else:
+        if st.get_option("theme.base") == "dark":
+            st.rerun()
 
 import os
 
@@ -219,7 +233,7 @@ html,body,[class*="css"]{font-family:'Inter',sans-serif}
 }
 .hero h1{color:#d0dce8;margin:0;font-size:1.7rem;font-weight:800;letter-spacing:-.8px}
 .hero h1 span{color:#00e5a0}
-.hero p{color:#4a6880;margin:.4rem 0 0;font-size:.78rem}
+.hero p{color:#9ab2c8;margin:.4rem 0 0;font-size:.78rem}
 
 /* ── VS WRAPPER ── */
 .vs-wrapper{background:#0d1829;border:1px solid #1c2e44;border-radius:14px;overflow:hidden;margin-bottom:1rem}
@@ -229,14 +243,14 @@ html,body,[class*="css"]{font-family:'Inter',sans-serif}
 }
 .vs-team{text-align:center}
 .vs-team .t-name{font-size:1.05rem;font-weight:800;color:#d0dce8;letter-spacing:-.2px}
-.vs-team .t-league{font-size:.62rem;color:#2a3a4a;margin-top:3px;text-transform:uppercase;letter-spacing:.08em}
+.vs-team .t-league{font-size:.78rem;color:#8fa9c1;margin-top:3px;text-transform:uppercase;letter-spacing:.08em}
 .vs-team.home .t-name{color:#4c9eff}
 .vs-team.away .t-name{color:#ff7070}
 .vs-middle{text-align:center}
 .vs-badge{background:#0d1829;border:1px solid #1c2e44;border-radius:9px;padding:7px 13px;display:inline-block}
-.vs-badge .vb-vs{font-size:.62rem;color:#2a3a4a;font-weight:700;letter-spacing:.15em}
+.vs-badge .vb-vs{font-size:.78rem;color:#8fa9c1;font-weight:700;letter-spacing:.15em}
 .vs-badge .vb-time{font-size:.9rem;font-weight:700;color:#00e5a0;font-family:'JetBrains Mono',monospace;display:block;margin-top:2px}
-.vs-badge .vb-date{font-size:.6rem;color:#2a3a4a;margin-top:1px}
+.vs-badge .vb-date{font-size:.78rem;color:#8fa9c1;margin-top:1px}
 
 /* ── XG BAR ── */
 .xg-bar-section{padding:.9rem 1.5rem;border-bottom:1px solid #1c2e44}
@@ -245,21 +259,21 @@ html,body,[class*="css"]{font-family:'Inter',sans-serif}
   padding-right:9px;background:linear-gradient(90deg,#1a4ed8,#3b7afc);
   font-size:.75rem;font-weight:700;color:#c8dbff;font-family:'JetBrains Mono',monospace;transition:width .5s}
 .xg-bar-mid{background:#060c17;padding:0 5px;display:flex;align-items:center;
-  font-size:.52rem;color:#1c2e44;font-weight:700;white-space:nowrap;height:100%}
+  font-size:.78rem;color:#1c2e44;font-weight:700;white-space:nowrap;height:100%}
 .xg-bar-away{height:100%;display:flex;align-items:center;
   padding-left:9px;background:linear-gradient(90deg,#c92b2b,#f05050);
   font-size:.75rem;font-weight:700;color:#ffd0d0;font-family:'JetBrains Mono',monospace;transition:width .5s}
-.xg-label{display:flex;justify-content:space-between;font-size:.63rem;color:#4a6880;margin-top:3px}
+.xg-label{display:flex;justify-content:space-between;font-size:.78rem;color:#9ab2c8;margin-top:3px}
 
 /* ── VERİ PANELİ (2 sütun) ── */
 .data-panel{display:grid;grid-template-columns:1fr 1fr;border-bottom:1px solid #1c2e44}
 .dp-col{padding:.9rem 1.5rem}
 .dp-col.home-col{border-right:1px solid #1c2e44}
-.dp-section-title{font-size:.56rem;font-weight:700;letter-spacing:.13em;text-transform:uppercase;
-  color:#4a6880;margin-bottom:6px;padding-bottom:3px;border-bottom:1px solid #1c2e44}
+.dp-section-title{font-size:.78rem;font-weight:700;letter-spacing:.13em;text-transform:uppercase;
+  color:#9ab2c8;margin-bottom:6px;padding-bottom:3px;border-bottom:1px solid #1c2e44}
 .dp-row{display:flex;justify-content:space-between;align-items:center;padding:3px 0;border-bottom:1px solid #0d1423}
 .dp-row:last-child{border-bottom:none}
-.dp-row .dr-label{font-size:.68rem;color:#4a6880}
+.dp-row .dr-label{font-size:.78rem;color:#9ab2c8}
 .dp-row .dr-val{font-size:.74rem;font-weight:600;color:#a8c4d8;font-family:'JetBrains Mono',monospace}
 .dp-row .dr-val.good{color:#3ecf7a}
 .dp-row .dr-val.bad{color:#f87171}
@@ -267,7 +281,7 @@ html,body,[class*="css"]{font-family:'Inter',sans-serif}
 
 /* Form rozetleri */
 .form-badges{display:flex;gap:4px;flex-wrap:wrap;margin:3px 0}
-.fb{width:23px;height:23px;border-radius:4px;display:flex;align-items:center;justify-content:center;font-size:.68rem;font-weight:700}
+.fb{width:23px;height:23px;border-radius:4px;display:flex;align-items:center;justify-content:center;font-size:.78rem;font-weight:700}
 .fb.g{background:#04200e;color:#3ecf7a;border:1px solid #1a5c32}
 .fb.b{background:#1a1600;color:#f5a623;border:1px solid #6b4400}
 .fb.m{background:#200606;color:#f87171;border:1px solid #6b1c1c}
@@ -275,8 +289,8 @@ html,body,[class*="css"]{font-family:'Inter',sans-serif}
 /* Skor rozetleri */
 .score-list{display:flex;gap:4px;flex-wrap:wrap;margin:3px 0}
 .sc-badge{background:#111f35;border:1px solid #1c2e44;border-radius:4px;
-  padding:2px 6px;font-size:.68rem;font-weight:600;color:#a8c4d8;font-family:'JetBrains Mono',monospace}
-.sc-badge.iy{border-color:#1c2e44;color:#4a6880}
+  padding:2px 6px;font-size:.78rem;font-weight:600;color:#a8c4d8;font-family:'JetBrains Mono',monospace}
+.sc-badge.iy{border-color:#1c2e44;color:#9ab2c8}
 
 /* ── KARŞILAŞTIRMA SATIRI ── */
 .vs-compare{padding:.9rem 1.5rem;border-bottom:1px solid #1c2e44}
@@ -284,10 +298,10 @@ html,body,[class*="css"]{font-family:'Inter',sans-serif}
 .vc-row:last-child{border:none}
 .vc-home{text-align:right}
 .vc-away{text-align:left}
-.vc-label{text-align:center;font-size:.6rem;color:#2a3a4a;font-weight:600;letter-spacing:.06em;text-transform:uppercase}
+.vc-label{text-align:center;font-size:.78rem;color:#8fa9c1;font-weight:600;letter-spacing:.06em;text-transform:uppercase}
 .vc-val{font-size:.8rem;font-weight:700;font-family:'JetBrains Mono',monospace}
 .vc-val.better{color:#3ecf7a}
-.vc-val.worse{color:#4a6880}
+.vc-val.worse{color:#9ab2c8}
 .vc-val.equal{color:#f5a623}
 
 /* ── OLASILİK PANEL ── */
@@ -297,20 +311,20 @@ html,body,[class*="css"]{font-family:'Inter',sans-serif}
 .ms-box.fav-home{border-color:#1e4ed8;background:#081530}
 .ms-box.fav-away{border-color:#b91c1c;background:#160808}
 .ms-box.fav-draw{border-color:#b45309;background:#120e00}
-.ms-box .mb-label{font-size:.56rem;color:#4a6880;text-transform:uppercase;letter-spacing:.1em;margin-bottom:3px}
-.ms-box .mb-name{font-size:.6rem;color:#2a3a4a;margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ms-box .mb-label{font-size:.78rem;color:#9ab2c8;text-transform:uppercase;letter-spacing:.1em;margin-bottom:3px}
+.ms-box .mb-name{font-size:.78rem;color:#8fa9c1;margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .ms-box .mb-pct{font-size:1.35rem;font-weight:800;font-family:'JetBrains Mono',monospace}
 .fav-home .mb-pct{color:#4c9eff}
 .fav-away .mb-pct{color:#ff7070}
 .fav-draw .mb-pct{color:#f5a623}
-.default .mb-pct{color:#4a6880}
+.default .mb-pct{color:#9ab2c8}
 
 /* ── SKOR DAĞILIMI ── */
 .skor-panel{padding:.9rem 1.5rem;border-bottom:1px solid #1c2e44}
 .skor-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:5px;margin:6px 0}
 .skor-box{background:#111f35;border:1px solid #1c2e44;border-radius:6px;padding:7px 4px;text-align:center}
 .skor-box .sb-score{font-size:.95rem;font-weight:700;color:#a8c4d8;font-family:'JetBrains Mono',monospace}
-.skor-box .sb-pct{font-size:.58rem;color:#4a6880;margin-top:2px}
+.skor-box .sb-pct{font-size:.78rem;color:#9ab2c8;margin-top:2px}
 .skor-box.rank1{border-color:#b45309;background:#0e0a00}
 .skor-box.rank1 .sb-score{color:#f5a623}
 .skor-box.rank1 .sb-pct{color:#6b4400}
@@ -322,12 +336,12 @@ html,body,[class*="css"]{font-family:'Inter',sans-serif}
 
 /* ── İY/MS KOMBOLAR ── */
 .combo-panel{padding:.9rem 1.5rem;border-bottom:1px solid #1c2e44}
-.combo-title{font-size:.56rem;color:#4a6880;font-weight:700;letter-spacing:.12em;text-transform:uppercase;margin-bottom:8px}
+.combo-title{font-size:.78rem;color:#9ab2c8;font-weight:700;letter-spacing:.12em;text-transform:uppercase;margin-bottom:8px}
 .combo-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:5px}
 .combo-cell{background:#111f35;border:1px solid #1c2e44;border-radius:6px;padding:7px 5px;text-align:center}
-.combo-cell .cc-key{font-size:.88rem;font-weight:800;font-family:'JetBrains Mono',monospace;color:#4a6880}
-.combo-cell .cc-pct{font-size:.64rem;color:#4a6880;margin-top:2px}
-.combo-cell .cc-desc{font-size:.53rem;color:#2a3a4a;margin-top:1px}
+.combo-cell .cc-key{font-size:.88rem;font-weight:800;font-family:'JetBrains Mono',monospace;color:#9ab2c8}
+.combo-cell .cc-pct{font-size:.78rem;color:#9ab2c8;margin-top:2px}
+.combo-cell .cc-desc{font-size:.78rem;color:#8fa9c1;margin-top:1px}
 .combo-cell.top1{border-color:#b45309;background:#0e0a00}
 .combo-cell.top1 .cc-key{color:#f5a623}
 .combo-cell.top1 .cc-pct{color:#7a5010}
@@ -343,13 +357,13 @@ html,body,[class*="css"]{font-family:'Inter',sans-serif}
 .donus-card{background:#111f35;border:1px solid #1c2e44;border-radius:9px;padding:10px 12px}
 .donus-card.hot21{border-color:#b45309;background:#0c0800}
 .donus-card.hot12{border-color:#6d28d9;background:#070410}
-.donus-card .dc-title{font-size:.6rem;font-weight:700;letter-spacing:.08em;text-transform:uppercase;margin-bottom:5px;color:#4a6880}
+.donus-card .dc-title{font-size:.78rem;font-weight:700;letter-spacing:.08em;text-transform:uppercase;margin-bottom:5px;color:#9ab2c8}
 .donus-card.hot21 .dc-title{color:#f5a623}
 .donus-card.hot12 .dc-title{color:#a78bfa}
-.donus-card .dc-explain{font-size:.66rem;color:#4a6880;margin-bottom:6px;line-height:1.5}
+.donus-card .dc-explain{font-size:.78rem;color:#9ab2c8;margin-bottom:6px;line-height:1.5}
 .donus-row{display:flex;justify-content:space-between;align-items:center;padding:3px 0;border-bottom:1px solid #0d1423}
 .donus-row:last-child{border:none}
-.donus-row .dr-lbl{font-size:.62rem;color:#4a6880}
+.donus-row .dr-lbl{font-size:.78rem;color:#9ab2c8}
 .donus-row .dr-v{font-size:.78rem;font-weight:700;font-family:'JetBrains Mono',monospace}
 
 /* ── TAHMİN PANEL ── */
@@ -360,26 +374,26 @@ html,body,[class*="css"]{font-family:'Inter',sans-serif}
 .pred-card.risky{background:#0e0800;border:1px solid #92400e}
 .pred-card.skor{background:#070410;border:1px solid #5b21b6}
 .pred-icon{font-size:.95rem;margin-top:2px}
-.pred-body .pt{font-size:.56rem;font-weight:700;letter-spacing:.1em;text-transform:uppercase}
+.pred-body .pt{font-size:.78rem;font-weight:700;letter-spacing:.1em;text-transform:uppercase}
 .pred-card.banko .pt{color:#3ecf7a}
 .pred-card.orta  .pt{color:#4c9eff}
 .pred-card.risky .pt{color:#f5a623}
 .pred-card.skor  .pt{color:#a78bfa}
 .pred-body .pp{font-size:.82rem;font-weight:700;color:#d0dce8;margin:3px 0;font-family:'JetBrains Mono',monospace}
-.pred-body .pw{font-size:.66rem;color:#4a6880;line-height:1.5}
+.pred-body .pw{font-size:.78rem;color:#9ab2c8;line-height:1.5}
 
 /* ── ANALİZ METNİ ── */
 .analiz-panel{padding:.9rem 1.5rem}
-.analiz-title{font-size:.56rem;color:#4a6880;font-weight:700;letter-spacing:.12em;text-transform:uppercase;margin-bottom:6px}
+.analiz-title{font-size:.78rem;color:#9ab2c8;font-weight:700;letter-spacing:.12em;text-transform:uppercase;margin-bottom:6px}
 .analiz-text{font-size:.76rem;color:#7a9ab8;line-height:1.85;white-space:pre-wrap;max-height:200px;overflow-y:auto}
 
 /* ── GOL METRİKLER ── */
 .gol-panel{padding:.9rem 1.5rem;border-bottom:1px solid #1c2e44}
 .gol-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:6px}
 .gol-box{background:#111f35;border:1px solid #1c2e44;border-radius:7px;padding:8px 5px;text-align:center}
-.gol-box .gb-label{font-size:.56rem;color:#4a6880;text-transform:uppercase;letter-spacing:.08em;margin-bottom:3px}
+.gol-box .gb-label{font-size:.78rem;color:#9ab2c8;text-transform:uppercase;letter-spacing:.08em;margin-bottom:3px}
 .gol-box .gb-val{font-size:1.1rem;font-weight:800;font-family:'JetBrains Mono',monospace}
-.gol-box .gb-sub{font-size:.58rem;color:#4a6880;margin-top:2px}
+.gol-box .gb-sub{font-size:.78rem;color:#9ab2c8;margin-top:2px}
 .gol-box.high .gb-val{color:#3ecf7a}
 .gol-box.mid  .gb-val{color:#f5a623}
 .gol-box.low  .gb-val{color:#f87171}
@@ -388,44 +402,44 @@ html,body,[class*="css"]{font-family:'Inter',sans-serif}
 .h2h-panel{padding:.9rem 1.5rem;border-bottom:1px solid #1c2e44}
 .h2h-score-list{display:flex;flex-wrap:wrap;gap:4px;margin:5px 0}
 .h2h-sc{background:#111f35;border:1px solid #1c2e44;border-radius:4px;
-  padding:2px 7px;font-size:.7rem;font-weight:600;color:#a8c4d8;font-family:'JetBrains Mono',monospace}
-.h2h-sc.iy{border-color:#1c2e44;color:#4a6880}
+  padding:2px 7px;font-size:.78rem;font-weight:600;color:#a8c4d8;font-family:'JetBrains Mono',monospace}
+.h2h-sc.iy{border-color:#1c2e44;color:#9ab2c8}
 
 /* ── DISCLAIMER ── */
-.disclaimer{font-size:.6rem;color:#2a3a4a;text-align:center;padding:7px;border-top:1px solid #1c2e44}
+.disclaimer{font-size:.78rem;color:#8fa9c1;text-align:center;padding:7px;border-top:1px solid #1c2e44}
 
 /* ── PATTERN PANEL — YENİ TASARIM ── */
 .pattern-wrap{background:#09101e;border:1px solid #1c2e44;border-radius:12px;margin:4px 0;overflow:hidden}
 .pattern-header{background:#09101e;padding:.75rem 1.2rem;border-bottom:1px solid #1c2e44;
   display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 .pattern-badge{background:#00e5a010;border:1px solid #00e5a028;
-  color:#00e5a0;font-size:.56rem;font-weight:700;letter-spacing:.1em;
+  color:#00e5a0;font-size:.78rem;font-weight:700;letter-spacing:.1em;
   text-transform:uppercase;padding:2px 8px;border-radius:20px}
 .pattern-badge.b365{background:#0a1e4010;border-color:#1e4ed828;color:#4c9eff}
 .pattern-title{font-size:.76rem;font-weight:700;color:#a8c4d8}
-.pattern-n{font-size:.64rem;color:#4a6880;margin-left:auto;font-family:'JetBrains Mono',monospace}
+.pattern-n{font-size:.78rem;color:#9ab2c8;margin-left:auto;font-family:'JetBrains Mono',monospace}
 .pattern-odds-row{background:#0d1829;padding:.5rem 1.2rem;border-bottom:1px solid #1c2e44;
   display:flex;align-items:center;gap:16px;flex-wrap:wrap}
 .pat-odd-box{text-align:center}
-.pat-odd-lbl{font-size:.54rem;color:#4a6880;text-transform:uppercase;letter-spacing:.08em;display:block}
+.pat-odd-lbl{font-size:.78rem;color:#9ab2c8;text-transform:uppercase;letter-spacing:.08em;display:block}
 .pat-odd-val{font-size:.95rem;font-weight:700;font-family:'JetBrains Mono',monospace;display:block}
 .pat-odd-box.home .pat-odd-val{color:#4c9eff}
 .pat-odd-box.draw .pat-odd-val{color:#f5a623}
 .pat-odd-box.away .pat-odd-val{color:#ff7070}
 .pat-odd-sep{color:#1c2e44;font-size:1.2rem}
-.pat-src{font-size:.58rem;color:#4a6880;margin-left:auto;
+.pat-src{font-size:.78rem;color:#9ab2c8;margin-left:auto;
   background:#111f35;border:1px solid #1c2e44;border-radius:4px;padding:2px 8px}
 .pat-src.bet365{color:#4c9eff;border-color:#1e4ed8;background:#06101e}
 .pattern-body{padding:.9rem 1.2rem}
 .pat-sec{margin-bottom:12px}
-.pat-sec-lbl{font-size:.56rem;font-weight:700;letter-spacing:.13em;text-transform:uppercase;
-  color:#4a6880;border-bottom:1px solid #1c2e44;padding-bottom:3px;margin-bottom:8px}
+.pat-sec-lbl{font-size:.78rem;font-weight:700;letter-spacing:.13em;text-transform:uppercase;
+  color:#9ab2c8;border-bottom:1px solid #1c2e44;padding-bottom:3px;margin-bottom:8px}
 /* Sonuç üçlüsü */
 .pat-res-trio{display:grid;grid-template-columns:1fr 1fr 1fr;gap:6px;margin-bottom:10px}
 .pat-res-box{border-radius:6px;padding:7px 5px;text-align:center}
-.pat-res-box .prb-lbl{font-size:.56rem;text-transform:uppercase;letter-spacing:.08em;margin-bottom:2px}
+.pat-res-box .prb-lbl{font-size:.78rem;text-transform:uppercase;letter-spacing:.08em;margin-bottom:2px}
 .pat-res-box .prb-big{font-size:1.25rem;font-weight:800;font-family:'JetBrains Mono',monospace}
-.pat-res-box .prb-cnt{font-size:.58rem;margin-top:1px}
+.pat-res-box .prb-cnt{font-size:.78rem;margin-top:1px}
 .pat-home{background:#081530;border:1px solid #1e4ed8}
 .pat-home .prb-lbl,.pat-home .prb-cnt{color:#1e4ed8}
 .pat-home .prb-big{color:#4c9eff}
@@ -441,24 +455,24 @@ html,body,[class*="css"]{font-family:'Inter',sans-serif}
 .skor-bar-key{font-size:.8rem;font-weight:700;font-family:'JetBrains Mono',monospace;min-width:32px;color:#a8c4d8}
 .skor-bar-track{flex:1;height:4px;background:#1c2e44;border-radius:3px;overflow:hidden}
 .skor-bar-fill{height:100%;border-radius:3px}
-.skor-bar-pct{font-size:.68rem;font-family:'JetBrains Mono',monospace;min-width:38px;text-align:right;color:#7a9ab8}
-.skor-bar-cnt{font-size:.58rem;color:#4a6880;min-width:24px}
+.skor-bar-pct{font-size:.78rem;font-family:'JetBrains Mono',monospace;min-width:38px;text-align:right;color:#7a9ab8}
+.skor-bar-cnt{font-size:.78rem;color:#9ab2c8;min-width:24px}
 /* Dönüş kombolar */
 .pat-combo-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:5px;margin-bottom:10px}
 .pat-combo-cell{border-radius:6px;padding:6px 4px;text-align:center;background:#111f35;border:1px solid #1c2e44}
 .pat-combo-cell.donus{background:#0e0900;border-color:#b45309}
-.pat-combo-cell .pcc-key{font-size:.85rem;font-weight:800;font-family:'JetBrains Mono',monospace;color:#4a6880}
+.pat-combo-cell .pcc-key{font-size:.85rem;font-weight:800;font-family:'JetBrains Mono',monospace;color:#9ab2c8}
 .pat-combo-cell.donus .pcc-key{color:#f5a623}
-.pat-combo-cell .pcc-pct{font-size:.68rem;font-family:'JetBrains Mono',monospace;margin-top:2px;color:#4a6880}
+.pat-combo-cell .pcc-pct{font-size:.78rem;font-family:'JetBrains Mono',monospace;margin-top:2px;color:#9ab2c8}
 .pat-combo-cell.donus .pcc-pct{color:#f5a623}
-.pat-combo-cell .pcc-cnt{font-size:.54rem;color:#2a3a4a;margin-top:1px}
+.pat-combo-cell .pcc-cnt{font-size:.78rem;color:#8fa9c1;margin-top:1px}
 /* Notable dönüş satırları */
 .notable-row{display:flex;align-items:center;gap:8px;padding:5px 8px;margin:3px 0;
   background:#0e0900;border-left:3px solid #b45309;border-radius:0 6px 6px 0}
 .notable-combo{font-size:.82rem;font-weight:800;color:#f5a623;font-family:'JetBrains Mono',monospace;min-width:36px}
-.notable-text{font-size:.68rem;color:#a8c4d8;flex:1}
+.notable-text{font-size:.78rem;color:#a8c4d8;flex:1}
 .notable-pct{font-size:.8rem;font-weight:700;color:#f5a623;font-family:'JetBrains Mono',monospace}
-.notable-cnt{font-size:.6rem;color:#4a6880;margin-left:4px}
+.notable-cnt{font-size:.78rem;color:#9ab2c8;margin-left:4px}
 
 /* ── CANLI MAÇ MODÜLÜ ───────────────────────────────── */
 .live-header{
@@ -470,7 +484,7 @@ html,body,[class*="css"]{font-family:'Inter',sans-serif}
 .live-dot{width:9px;height:9px;border-radius:50%;background:#f87171;
   box-shadow:0 0 8px #f87171;animation:pulse 1.2s infinite}
 @keyframes pulse{0%,100%{opacity:1}50%{opacity:.3}}
-.live-badge{font-size:.58rem;font-weight:800;letter-spacing:.12em;color:#f87171;
+.live-badge{font-size:.78rem;font-weight:800;letter-spacing:.12em;color:#f87171;
   text-transform:uppercase;background:#1a0808;border:1px solid #b91c1c;
   border-radius:4px;padding:2px 8px}
 .live-title{font-size:.82rem;font-weight:700;color:#d0dce8;flex:1}
@@ -490,11 +504,11 @@ html,body,[class*="css"]{font-family:'Inter',sans-serif}
 .ls-team .lst-name{font-size:.9rem;font-weight:700}
 .ls-team .lst-name.home{color:#4c9eff}
 .ls-team .lst-name.away{color:#ff7070}
-.ls-team .lst-events{font-size:.62rem;color:#4a6880;margin-top:3px;min-height:14px}
+.ls-team .lst-events{font-size:.78rem;color:#9ab2c8;margin-top:3px;min-height:14px}
 .ls-score{text-align:center;background:#111f35;border-radius:8px;padding:6px 16px}
 .ls-score .lss-main{font-size:1.8rem;font-weight:800;color:#d0dce8;
   font-family:'JetBrains Mono',monospace;letter-spacing:4px}
-.ls-score .lss-ht{font-size:.62rem;color:#4a6880;margin-top:2px}
+.ls-score .lss-ht{font-size:.78rem;color:#9ab2c8;margin-top:2px}
 
 /* İstatistik bar */
 .stat-bar-row{display:grid;grid-template-columns:48px 1fr 1fr 1fr 48px;
@@ -503,7 +517,7 @@ html,body,[class*="css"]{font-family:'Inter',sans-serif}
 .sbr-val{font-size:.72rem;font-weight:700;font-family:'JetBrains Mono',monospace}
 .sbr-val.home{color:#4c9eff;text-align:right}
 .sbr-val.away{color:#ff7070;text-align:left}
-.sbr-label{font-size:.58rem;color:#4a6880;text-align:center;letter-spacing:.04em}
+.sbr-label{font-size:.78rem;color:#9ab2c8;text-align:center;letter-spacing:.04em}
 .sbr-bars{display:flex;gap:2px;align-items:center;height:6px}
 .sbr-bar-h{height:100%;border-radius:2px 0 0 2px;background:#4c9eff;opacity:.7}
 .sbr-bar-a{height:100%;border-radius:0 2px 2px 0;background:#ff7070;opacity:.7}
@@ -511,57 +525,74 @@ html,body,[class*="css"]{font-family:'Inter',sans-serif}
 /* Gol tavsiye kutuları */
 .goal-rec-grid{display:grid;grid-template-columns:1fr 1fr 1fr;gap:7px;margin:.7rem 0}
 .goal-rec-box{border-radius:8px;padding:10px 8px;text-align:center;cursor:default}
-.grb-label{font-size:.56rem;font-weight:700;letter-spacing:.1em;text-transform:uppercase;margin-bottom:3px}
+.grb-label{font-size:.78rem;font-weight:700;letter-spacing:.1em;text-transform:uppercase;margin-bottom:3px}
 .grb-bet{font-size:.88rem;font-weight:800;font-family:'JetBrains Mono',monospace;margin:2px 0}
-.grb-odd{font-size:.7rem;font-family:'JetBrains Mono',monospace;margin-bottom:2px}
-.grb-why{font-size:.58rem;line-height:1.4}
-.grb-conf{font-size:.58rem;font-weight:700;margin-top:4px;letter-spacing:.06em}
+.grb-odd{font-size:.78rem;font-family:'JetBrains Mono',monospace;margin-bottom:2px}
+.grb-why{font-size:.78rem;line-height:1.4}
+.grb-conf{font-size:.78rem;font-weight:700;margin-top:4px;letter-spacing:.06em}
 .goal-rec-box.strong{background:#04180a;border:1px solid #166534}
 .goal-rec-box.strong .grb-label,.goal-rec-box.strong .grb-conf{color:#3ecf7a}
 .goal-rec-box.strong .grb-bet{color:#d0dce8}
-.goal-rec-box.strong .grb-why{color:#4a6880}
+.goal-rec-box.strong .grb-why{color:#9ab2c8}
 .goal-rec-box.medium{background:#0e0a00;border:1px solid #b45309}
 .goal-rec-box.medium .grb-label,.goal-rec-box.medium .grb-conf{color:#f5a623}
 .goal-rec-box.medium .grb-bet{color:#d0dce8}
-.goal-rec-box.medium .grb-why{color:#4a6880}
+.goal-rec-box.medium .grb-why{color:#9ab2c8}
 .goal-rec-box.risky{background:#060f20;border:1px solid #1d4ed8}
 .goal-rec-box.risky .grb-label,.goal-rec-box.risky .grb-conf{color:#4c9eff}
 .goal-rec-box.risky .grb-bet{color:#d0dce8}
-.goal-rec-box.risky .grb-why{color:#4a6880}
+.goal-rec-box.risky .grb-why{color:#9ab2c8}
 .goal-rec-box.wait{background:#111f35;border:1px solid #1c2e44}
-.goal-rec-box.wait .grb-label{color:#4a6880}
-.goal-rec-box.wait .grb-bet{color:#4a6880}
-.goal-rec-box.wait .grb-why{color:#2a3a4a}
+.goal-rec-box.wait .grb-label{color:#9ab2c8}
+.goal-rec-box.wait .grb-bet{color:#9ab2c8}
+.goal-rec-box.wait .grb-why{color:#8fa9c1}
 
 /* Momentum bar */
 .momentum-wrap{padding:.7rem 1.4rem;border-top:1px solid #1c2e44}
 .mom-bar-track{height:8px;border-radius:4px;background:#1c2e44;overflow:hidden;margin:4px 0;position:relative}
 .mom-bar-fill{height:100%;border-radius:4px;transition:width .5s}
-.mom-labels{display:flex;justify-content:space-between;font-size:.6rem;color:#4a6880;margin-top:2px}
+.mom-labels{display:flex;justify-content:space-between;font-size:.78rem;color:#9ab2c8;margin-top:2px}
 
 /* Canlı maç refresh */
 .live-refresh-row{display:flex;align-items:center;gap:8px;
-  font-size:.62rem;color:#4a6880;padding:.5rem 1.4rem;
+  font-size:.78rem;color:#9ab2c8;padding:.5rem 1.4rem;
   border-top:1px solid #1c2e44}
 .live-updated{color:#3ecf7a;font-weight:600}
 
 /* Streamlit overrides */
-div[data-testid="stExpander"]{border:1px solid #1c2e44!important;border-radius:12px!important;background:#0d1829!important;overflow:hidden}
-div[data-testid="stExpander"] summary{background:#0d1829!important}
-.stTabs [data-baseweb="tab-list"]{background:#09101e;padding:3px;gap:3px;border-radius:7px}
-.stTabs [data-baseweb="tab"]{border-radius:5px;color:#4a6880;font-size:.74rem;padding:4px 11px}
-.stTabs [aria-selected="true"]{background:#111f35!important;color:#00e5a0!important}
-button[kind="primary"]{background:linear-gradient(90deg,#0ea5e9,#00e5a0)!important;
-color:#06090f!important;font-weight:700!important;border:none!important;border-radius:7px!important}
+.block-container{padding-top:3.2rem;padding-bottom:3rem;max-width:1180px}
+div[data-testid="stExpander"]{border:1px solid #24364f;border-radius:10px;overflow:hidden}
+.stTabs [data-baseweb="tab-list"]{gap:4px;overflow-x:auto}
+.stTabs [data-baseweb="tab"]{padding:8px 14px}
+.stTabs [data-baseweb="tab"] p{font-size:.95rem;font-weight:600}
+div[data-testid="stMetric"]{background:#14203a;border:1px solid #24364f;border-radius:10px;padding:.6rem .9rem}
+div[data-testid="stMetricValue"]{font-size:1.35rem}
+.app-title{font-size:1.5rem;font-weight:800;color:#e6edf5;line-height:1.3}
+.app-title span{color:#00c48c}
+/* Özet kutuları: telefonda da yan yana */
+.st-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(96px,1fr));gap:8px;margin:.2rem 0 .7rem}
+.st-box{background:#14203a;border:1px solid #24364f;border-radius:10px;padding:.5rem .7rem}
+.st-box div{color:#9ab2c8;font-size:.78rem;line-height:1.25}
+.st-box b{color:#e6edf5;font-size:1.2rem;font-variant-numeric:tabular-nums}
+/* Kupon kartı */
+.cp-card{background:#111c31;border:1px solid #24364f;border-radius:12px;overflow:hidden;margin:.3rem 0 .8rem}
+.cp-row{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:4px 14px;padding:.7rem 1rem;border-bottom:1px solid #1d2c45}
+.cp-row:last-child{border-bottom:none}
+.cp-match{font-weight:700;color:#e6edf5;font-size:.95rem;overflow-wrap:anywhere}
+.cp-meta{color:#9ab2c8;font-size:.8rem}
+.cp-pick{color:#5ee0b5;font-weight:700;font-size:.92rem}
+.cp-pct{text-align:right;font-weight:800;font-size:1.1rem;color:#e6edf5;font-variant-numeric:tabular-nums}
+.cp-side{text-align:right;color:#9ab2c8;font-size:.8rem}
 </style>
 """, unsafe_allow_html=True)
 
-st.markdown("""
-<div class="hero">
-  <h1>⚽ Bet<span>Analyst</span> Pro</h1>
-  <p>etkin API kaynakları Llama 3.3 70B · Profesyonel VS Analiz</p>
-</div>
-""", unsafe_allow_html=True)
+_head_l, _head_r = st.columns([3, 2], vertical_alignment="center")
+_head_l.markdown('<div class="app-title">⚽ Bet<span>Analyst</span> Pro</div>', unsafe_allow_html=True)
+app_mode = _head_r.radio("Mod", ["📅 Maç Analizi", "🔴 Canlı Maçlar"], horizontal=True, label_visibility="collapsed")
+if app_mode == "📅 Maç Analizi":
+    _slot_date, _slot_league, _slot_btn = st.columns([1.1, 2.4, 1.2], vertical_alignment="bottom")
+else:
+    _slot_date = _slot_league = _slot_btn = st.sidebar.expander("Maç analizi seçimi", expanded=False)
 
 # ══════════════════════════════════════════════════════════════════
 # LİG KEŞFİ — madde 23-27, 35-36
@@ -2958,55 +2989,28 @@ def fallback_xg(team_form, opponent_form, averages, is_home):
 # SIDEBAR
 # ══════════════════════════════════════════════════════════════════
 with st.sidebar:
-    st.markdown("## ⚙️ Filtreler")
-    # FD_KEY ve GROQ_KEY yardımcı kaynaklardır; yoklukları uygulamanın açılmasını engellemez.
-    st.success("✅ Uygulama başlatıldı — mevcut API kaynaklarıyla maç taraması kullanılabilir.")
-    _active_providers = [
-        name for name, enabled in [
-            ("API Ninjas", bool(API_NINJAS_KEY)),
-            ("Highlightly", bool(HIGHLIGHTLY_KEY)),
-            ("RapidAPI", bool(RAPIDAPI_KEY)),
-            ("API-Football", bool(AF_KEY_DEFAULT)),
-            ("football-data.org", bool(FD_KEY)),
-            ("The Odds API", bool(ODDS_API_KEY_DEFAULT)),
-            ("Groq AI", bool(GROQ_KEY)),
-        ] if enabled
-    ]
-    st.caption("Etkin anahtarlar: " + (" · ".join(_active_providers) if _active_providers else "Hiçbiri algılanmadı"))
-    if not FD_KEY:
-        st.info("football-data.org anahtarı (FD_KEY) tanımlı değil. Bu kaynak atlanır; diğer maç kaynakları çalışmaya devam eder.")
-    if not GROQ_KEY:
-        st.info("Groq anahtarı (GROQ_KEY) tanımlı değil. AI metin analizi devre dışıdır; istatistiksel/Poisson hesaplamaları çalışmaya devam eder.")
-    if _GROQ_KEY_IS_ORG_ID:
-        st.warning("GROQ_KEY alanına org_ ile başlayan organizasyon kimliği girilmiş. Bu bir Groq API anahtarı değildir; Groq AI özelliği kapalı tutuldu. Gerçek API anahtarını GROQ_KEY adıyla tanımlayabilirsin.")
-    if _SECRET_LOAD_ERROR:
-        st.warning("Streamlit Secrets okunamadı (" + _SECRET_LOAD_ERROR + "). Secrets TOML biçimini kontrol et.")
-    st.caption("Ek futbol kaynakları: " + " · ".join(
-        [x for x, ok in [("API Ninjas", bool(API_NINJAS_KEY)), ("Highlightly", bool(HIGHLIGHTLY_KEY)), ("RapidAPI", bool(RAPIDAPI_KEY))] if ok]
-        or ["ek kaynak anahtarı algılanmadı"]
-    ))
-    if not RAPIDAPI_KEY:
-        st.caption("RapidAPI alternatif bağlantısı hazır; etkinleştirmek için ayrıca RAPIDAPI_KEY gerekir.")
-    if not AF_KEY_DEFAULT:
-        st.caption("API-Football key yok — bu kaynak devre dışı. Hesap askıya alınmışsa sağlayıcıyla çözülmelidir.")
-    if not ODDS_API_KEY_DEFAULT:
-        st.caption("The Odds API key yok — gerçek bookmaker oranı çekilemez; sistem oran uydurmaz.")
-
-    # ── MOD SEÇİMİ ──
-    app_mode = st.radio(
-        "Mod",
-        ["📅 Maç Analizi", "🔴 Canlı Maçlar"],
-        horizontal=True,
-        help="Canlı modda oynanan maçları gerçek zamanlı analiz et"
-    )
-
-    # ══════ TÜM LİGLERİ TEK LİSTEDE GÖSTER ══════
-    st.markdown("### 🎯 İddaa Odaklı Lig Havuzu · İlk Yarı / Maç Sonu Analizi")
-    st.caption("Yalnızca aşağıdaki hedef ligler taranır. Ana ligler önce, 2. ve 3. ligler sonra gelir. Ülke/lig arayabilir veya tek seçimle hedef liglerin tamamını birlikte tarayabilirsin.")
+    st.markdown("### ⚙️ Ayarlar")
+    _box_adv = st.expander("Analiz ve oran ayarları", expanded=False)
+    _box_src = st.expander("Veri kaynakları", expanded=False)
+    with _box_src:
+        for _name, _ok, _why in (
+            ("ESPN · OpenLigaDB · football-data.co.uk", True, "anahtar gerekmez"),
+            ("API-Football", bool(AF_KEY_DEFAULT), "alt ligler, canlı maç (AF_KEY)"),
+            ("Highlightly", bool(HIGHLIGHTLY_KEY or RAPIDAPI_KEY), "alt ligler (HIGHLIGHTLY_KEY)"),
+            ("API Ninjas", bool(API_NINJAS_KEY), "ek fikstür (API_NINJAS_KEY)"),
+            ("football-data.org", bool(FD_KEY), "puan durumu (FD_KEY)"),
+            ("The Odds API", bool(ODDS_API_KEY_DEFAULT), "gerçek oranlar (ODDS_API_KEY)"),
+            ("Groq AI", bool(GROQ_KEY), "yazılı analiz (GROQ_KEY)"),
+        ):
+            st.markdown(f"{'🟢' if _ok else '⚪'} **{_name}**  \n{_why if _ok else _why + ' — anahtar yok'}")
+        if _GROQ_KEY_IS_ORG_ID:
+            st.warning("GROQ_KEY alanına org_ ile başlayan organizasyon kimliği girilmiş; gerçek API anahtarı gerekiyor.")
+        if _SECRET_LOAD_ERROR and "NotFound" not in str(_SECRET_LOAD_ERROR):
+            st.warning("Streamlit Secrets okunamadı (" + _SECRET_LOAD_ERROR + "). Secrets TOML biçimini kontrol et.")
 
     league_index = []
     if AF_KEY_DEFAULT and _af_is_suspended(AF_KEY_DEFAULT):
-        st.warning("API-Football hesabı sağlayıcı tarafından askıya alınmış. Bu kaynak otomatik devre dışı; maçlar Highlightly ve API Ninjas üzerinden aranacak. Hesabın yeniden açılması için API-Football destek paneli gerekir.")
+        st.warning("API-Football hesabı askıya alınmış; bu kaynak kullanılmıyor.")
     _af_league_rows = []
     _hl_league_rows = []
     if AF_KEY_DEFAULT and not _af_is_suspended(AF_KEY_DEFAULT):
@@ -3021,8 +3025,6 @@ with st.sidebar:
             st.session_state["_af_league_catalog_cache"] = {
                 "key": _af_cache_key, "saved_at": time.time(), "rows": _af_league_rows
             }
-    if AF_KEY_DEFAULT and _af_is_suspended(AF_KEY_DEFAULT):
-        st.warning("API-Football hesabı askıya alınmış; bu kaynak atlandı. Maçlar Highlightly ve API Ninjas üzerinden aranacak.")
     if HIGHLIGHTLY_KEY or RAPIDAPI_KEY:
         _hl_league_rows = highlightly_fetch_all_leagues(HIGHLIGHTLY_KEY or RAPIDAPI_KEY, RAPIDAPI_KEY)
     if _af_league_rows:
@@ -3031,7 +3033,7 @@ with st.sidebar:
     # kayıtlar Sofascore isim aramasıyla seçilebilir durumda tutulur.
     league_index = merge_league_providers(league_index, _hl_league_rows)
 
-    ALL_LEAGUES_LABEL = "🎯 TÜM HEDEF LİGLER — yalnızca seçtiğim ligler"
+    ALL_LEAGUES_LABEL = "🌍 Tüm ligler"
     sel_league_obj = None
     sel_season_year = None
     sel_code = None
@@ -3052,7 +3054,7 @@ with st.sidebar:
             "Conference League — Europe": "ECL",
         }
         fallback_options = [ALL_LEAGUES_LABEL] + list(_FALLBACK_LEAGUES.keys())
-        fallback_pick = st.selectbox("🏆 Lig / Kapsam", fallback_options, index=0, key="global_league_picker_fallback")
+        fallback_pick = _slot_league.selectbox("Lig / Kapsam", fallback_options, index=0, key="global_league_picker_fallback")
         sel_all_leagues = fallback_pick == ALL_LEAGUES_LABEL
         if not sel_all_leagues:
             sel_label = fallback_pick.split(" — ")[0]
@@ -3060,43 +3062,14 @@ with st.sidebar:
         else:
             sel_label = "🌍 Tüm Ligler"
     else:
-        search_q = st.text_input(
-            "🔎 Tüm liglerde ara",
-            placeholder="Hedef lig ara: Süper Lig, 1. Lig, Premier League, Bundesliga, LaLiga...",
-            key="global_league_search",
-        )
-        q_norm = _league_search_key(search_q)
-        alias_terms = {
-            "trendyol": ("superlig", "turkey"),
-            "turkiye": ("turkey", "superlig"),
-            "polonya": ("poland", "ekstraklasa"),
-            "danimarka": ("denmark", "superliga"),
-            "norvec": ("norway", "eliteserien"),
-            "ingiltere": ("england", "unitedkingdom"),
-            "ispanya": ("spain",),
-            "almanya": ("germany",),
-            "italya": ("italy",),
-            "fransa": ("france",),
-            "hollanda": ("netherlands",),
-            "portekiz": ("portugal",),
-        }
-        alias_terms.update({_league_search_key(tr): (_league_search_key(en),) for en, tr in _TR_COUNTRY.items()})
-        terms = (q_norm,) + alias_terms.get(q_norm, ()) if q_norm else ()
-        filtered_leagues = [l for l in league_index if not terms or any(
-            term in _league_search_key(l.get("league_name", ""))
-            or term in _league_search_key(l.get("country", ""))
-            for term in terms
-        )]
+        filtered_leagues = list(league_index)  # seçim kutusuna yazarak aranabilir
         filtered_leagues.sort(key=lambda l: (
             int(l.get("priority", 2)),
             int(l.get("curated_order", 999)),
         ))
 
         def _league_option_text(lg):
-            flag = lg.get("country_flag") or "🏳️"
-            tier = {0: "ANA LİG", 1: "2. LİG / ALT LİG", 2: "3. LİG", 3: "KUPA", 4: "KADINLAR"}.get(int(lg.get("priority", 2)), "LİG")
-            quality = f" · AF %{float(lg.get('data_quality') or 0):.0f}" if lg.get("af_id") else ""
-            return f"{flag} {lg.get('league_name', 'Bilinmeyen Lig')} — {_TR_COUNTRY.get(lg.get('country'), lg.get('country', ''))} · {tier}{quality}"
+            return f"{_TR_COUNTRY.get(lg.get('country'), lg.get('country', ''))} · {lg.get('league_name', 'Bilinmeyen Lig')}"
 
         league_option_labels = [_league_option_text(lg) for lg in filtered_leagues]
         # Çok büyük listede Streamlit selectbox'ı kullanılabilir tut; arama ile tüm kataloğa erişim sürer.
@@ -3104,8 +3077,8 @@ with st.sidebar:
             league_option_labels = league_option_labels[:2500]
             filtered_leagues = filtered_leagues[:2500]
         picker_options = [ALL_LEAGUES_LABEL] + league_option_labels
-        selected_option = st.selectbox(
-            f"🏆 Lig / Kapsam · {len(filtered_leagues):,} lig bulundu",
+        selected_option = _slot_league.selectbox(
+            f"Lig / Kapsam ({len(filtered_leagues)} lig, yazarak ara)",
             picker_options,
             index=0,
             key="global_league_picker",
@@ -3113,7 +3086,6 @@ with st.sidebar:
         sel_all_leagues = selected_option == ALL_LEAGUES_LABEL
         if sel_all_leagues:
             sel_label = "🌍 Tüm Ligler"
-            st.info("Belirlediğin liglerdeki maçlar birlikte taranır; gereksiz ligler dahil edilmez. Her maçta MS skorları, İY skor dağılımı ve 9 İY/MS kombinasyonunun olasılığı hesaplanır. Gerçek İY/MS oranı varsa ayrıca gösterilir.")
         else:
             selected_index = league_option_labels.index(selected_option)
             sel_league_obj = filtered_leagues[selected_index]
@@ -3125,26 +3097,11 @@ with st.sidebar:
         default_idx = seasons_opts.index(current_season) if current_season in seasons_opts else 0
         sel_season_year = st.selectbox("📅 Sezon", seasons_opts, index=default_idx)
 
-        dq = float(sel_league_obj.get("data_quality") or 0)
-        if sel_league_obj.get("provider") == "af":
-            bar_filled = max(0, min(10, int(round(dq / 10))))
-            bar = "█" * bar_filled + "░" * (10 - bar_filled)
-            dq_icon = "🟢" if dq >= 75 else ("🟡" if dq >= 50 else "🔴")
-            st.markdown(f"**📊 API-Football coverage:** `{bar}` %{dq:.0f} {dq_icon}")
-        else:
-            st.caption(f"📡 Lig kataloğu sağlayıcısı: {sel_league_obj.get('provider', 'çoklu kaynak')}")
-
         sel_code = sel_league_obj.get("fd_code")
         sel_af_id = sel_league_obj.get("af_id")
         sel_highlightly_id = sel_league_obj.get("highlightly_id")
         sel_ninjas_code = sel_league_obj.get("ninjas_code")
         sel_is_cup = sel_league_obj.get("type") == "Cup"
-        _active_sources = []
-        if sel_af_id and not _af_is_suspended(AF_KEY_DEFAULT): _active_sources.append("API-Football")
-        if sel_highlightly_id: _active_sources.append("Highlightly")
-        if sel_ninjas_code: _active_sources.append("API Ninjas")
-        if sel_code: _active_sources.append("football-data.org")
-        st.caption("✅ Erişilebilir kaynaklar: " + (" → ".join(_active_sources) if _active_sources else "Lig adıyla otomatik kaynak araması"))
     elif sel_all_leagues:
         sel_season_year = None
         sel_code = None
@@ -3153,60 +3110,52 @@ with st.sidebar:
         sel_ninjas_code = None
         sel_is_cup = False
 
-    st.caption("⚠️ API istek kotası sağlayıcı planına bağlıdır. Hedef liglerin tamamını birlikte analiz etmek çok sayıda takım-formu ve H2H sorgusu oluşturabilir; gerekirse Maks Maç sayısını düşür.")
-    sel_date  = st.date_input("Tarih", value=date.today())
-    max_match = st.slider("Maks Maç", 1, 1000, 600, help="Hedef liglerin seçilen tarihte bulunan maçlarını mümkün olduğunca tamamını analiz eder. Çok yüksek sayı analiz süresini ve API isteklerini artırır.")
-    n_form    = st.slider("Form Maç Sayısı", 5, 15, 10)
-    n_h2h     = st.slider("H2H Maç Sayısı", 4, 10, 6)
-    groq_model = st.selectbox(
-        "Groq Modeli",
-        [
-            "llama-3.1-8b-instant",
-            "llama-3.3-70b-versatile",
-            "llama3-70b-8192",
-        ],
-        help="llama-3.1-8b-instant çok daha hızlı ve rate limit yok gibi. 70B daha derin analiz yapar ama yavaş."
-    )
-    debug     = st.checkbox("🐛 Debug", value=False)
-
-    st.divider()
-    st.markdown("### 💰 Oran Kaynakları")
-
-    st.markdown("""<div style="background:#0d1829;border:1px solid #1c2e44;border-left:3px solid #00e5a0;
-border-radius:6px;padding:8px 10px;font-size:.73rem;color:#7a9ab8;line-height:1.4;margin-bottom:6px">
-<b style="color:#00e5a0">✅ The Odds API — AKTİF</b><br>
-<span style="color:#3ecf7a">Bet365 · Pinnacle · Unibet gerçek oranları</span>
-</div>""", unsafe_allow_html=True)
-    odds_api_key = ODDS_API_KEY_DEFAULT
-
-    with st.expander("⚙️ API-Football Key (yedek)", expanded=False):
-        st.caption("The Odds API bulamazsa fallback. Ücretsiz 100 istek/gün.")
-        apifootball_key = st.text_input(
-            "API-Football Key",
-            value=AF_KEY_DEFAULT or "",
-            type="password",
-            placeholder="dashboard.api-football.com → API Key",
+    sel_date = _slot_date.date_input("Tarih", value=date.today(), format="DD.MM.YYYY")
+    with _box_adv:
+        max_match = st.slider("En fazla maç", 1, 1000, 600, help="Hedef liglerin seçilen tarihte bulunan maçlarını mümkün olduğunca tamamını analiz eder. Çok yüksek sayı analiz süresini ve API isteklerini artırır.")
+        n_form    = st.slider("Takım başına son maç sayısı", 5, 15, 10)
+        n_h2h     = st.slider("Aralarındaki maç sayısı", 4, 10, 6)
+        groq_model = st.selectbox(
+            "AI modeli",
+            [
+                "llama-3.1-8b-instant",
+                "llama-3.3-70b-versatile",
+                "llama3-70b-8192",
+            ],
+            help="llama-3.1-8b-instant çok daha hızlı ve rate limit yok gibi. 70B daha derin analiz yapar ama yavaş."
         )
-    if 'apifootball_key' not in dir():
-        apifootball_key = AF_KEY_DEFAULT
+        debug     = st.checkbox("Hata ayıklama bilgisi", value=False)
 
-    auto_odds = st.checkbox("✅ Oranları otomatik çek", value=True,
-        help="The Odds API → erişilebiliyorsa API-Football → fdco.uk CSV → model tahmini sırasıyla dener")
-    fetch_special_markets = st.checkbox(
-        "🎯 İY/MS + kesin skor + KG VAR/YOK oranlarını da çek (ek API kredisi)", value=False,
-        help="The Odds API destekliyorsa 1/2, 2/1, doğru skor ve ilk yarı doğru skor oranlarını getirir. Pazar/plan desteği yoksa boş bırakılır. Maç başına ek API kredisi tüketebilir."
-    )
-    tolerance = st.slider("Oran Toleransı (±)", 0.10, 0.60, 0.30, 0.05,
-                           help="Geçmiş pattern aramasında kabul edilen oran farkı")
-    n_seasons = st.slider("Kaç Sezon Analiz Edilsin", 1, 5, 3)
-    use_manual_odds = False
-    manual_o1 = manual_ox = manual_o2 = None
-    with st.expander("✏️ Manuel Oran Giriş", expanded=False):
-        st.caption("Hiçbir kaynak çalışmazsa buraya gir")
-        manual_o1 = st.number_input("1 (Ev Kazanır)", min_value=1.01, max_value=30.0, value=2.0, step=0.01, format="%.2f")
-        manual_ox = st.number_input("X (Beraberlik)", min_value=1.01, max_value=30.0, value=3.20, step=0.01, format="%.2f")
-        manual_o2 = st.number_input("2 (Dep Kazanır)", min_value=1.01, max_value=30.0, value=3.80, step=0.01, format="%.2f")
-        use_manual_odds = st.checkbox("Bu oranları kullan", value=False)
+        odds_api_key = ODDS_API_KEY_DEFAULT
+
+        with st.container():
+            apifootball_key = st.text_input(
+                "API-Football anahtarı (yedek oran kaynağı)",
+                value=AF_KEY_DEFAULT or "",
+                type="password",
+                placeholder="dashboard.api-football.com → API Key",
+            )
+        if 'apifootball_key' not in dir():
+            apifootball_key = AF_KEY_DEFAULT
+
+        auto_odds = st.checkbox("Oranları otomatik çek", value=True,
+            help="The Odds API → erişilebiliyorsa API-Football → fdco.uk CSV → model tahmini sırasıyla dener")
+        fetch_special_markets = st.checkbox(
+            "İY/MS, skor ve KG oranlarını da çek (ek kota harcar)", value=False,
+            help="The Odds API destekliyorsa 1/2, 2/1, doğru skor ve ilk yarı doğru skor oranlarını getirir. Pazar/plan desteği yoksa boş bırakılır. Maç başına ek API kredisi tüketebilir."
+        )
+        tolerance = st.slider("Benzer oran toleransı (±)", 0.10, 0.60, 0.30, 0.05,
+                               help="Geçmiş pattern aramasında kabul edilen oran farkı")
+        n_seasons = st.slider("Geçmiş sezon sayısı", 1, 5, 3)
+        use_manual_odds = False
+        manual_o1 = manual_ox = manual_o2 = None
+        with st.container():
+            st.caption("Elle oran (hiçbir kaynakta oran yoksa)")
+            manual_o1 = st.number_input("1 (Ev Kazanır)", min_value=1.01, max_value=30.0, value=2.0, step=0.01, format="%.2f")
+            manual_ox = st.number_input("X (Beraberlik)", min_value=1.01, max_value=30.0, value=3.20, step=0.01, format="%.2f")
+            manual_o2 = st.number_input("2 (Dep Kazanır)", min_value=1.01, max_value=30.0, value=3.80, step=0.01, format="%.2f")
+            use_manual_odds = st.checkbox("Bu oranları kullan", value=False)
+
 
 # ══════════════════════════════════════════════════════════════════
 # API
@@ -5378,7 +5327,7 @@ def render_pattern_panel(pattern, o1, ox, o2, h, a, odds_source="football-data.c
 
     def skor_bar_list(scores_dict, fill_color):
         if not scores_dict:
-            return '<div style="font-size:.68rem;color:#4a6880">Veri yetersiz</div>'
+            return '<div style="font-size:.78rem;color:#9ab2c8">Veri yetersiz</div>'
         html = '<div class="skor-bar-list">'
         max_pct = max(scores_dict.values()) if scores_dict else 1
         for sc, pct in list(scores_dict.items())[:8]:
@@ -5468,7 +5417,7 @@ def render_pattern_panel(pattern, o1, ox, o2, h, a, odds_source="football-data.c
         + skor_bar_list(pattern["ht_top"], "#a78bfa") +
         f'</div></div>'
 
-        f'<div style="font-size:.58rem;color:#2a3a4a;margin-top:8px;text-align:right;padding-top:6px;border-top:1px solid #1c2e44">'
+        f'<div style="font-size:.78rem;color:#8fa9c1;margin-top:8px;text-align:right;padding-top:6px;border-top:1px solid #1c2e44">'
         f'Sürpriz oranı (favori kaybet/berabere): %{pattern["upset_rate"]}'
         f'</div>'
 
@@ -5707,19 +5656,19 @@ def render_odds_panel(oa, h, a, model_stats):
     def oran_box(label, odd, model_pct, imp_pct, val_obj, bg, border, color):
         edge_html = ""
         if val_obj and val_obj["edge"] > 0:
-            edge_html = (f'<div style="font-size:.6rem;color:#34d399;margin-top:2px;font-weight:700">'
+            edge_html = (f'<div style="font-size:.78rem;color:#34d399;margin-top:2px;font-weight:700">'
                          f'+%{val_obj["edge"]} VALUE</div>')
         elif val_obj and val_obj["edge"] < -3:
-            edge_html = (f'<div style="font-size:.6rem;color:#f87171;margin-top:2px">'
+            edge_html = (f'<div style="font-size:.78rem;color:#f87171;margin-top:2px">'
                          f'%{val_obj["edge"]} düşük</div>')
         return (
             f'<div style="background:{bg};border:1px solid {border};border-radius:10px;'
             f'padding:10px 8px;text-align:center">'
-            f'<div style="font-size:.6rem;color:#3a5570;text-transform:uppercase;'
+            f'<div style="font-size:.78rem;color:#a8c4d8;text-transform:uppercase;'
             f'letter-spacing:.08em;margin-bottom:4px">{label}</div>'
             f'<div style="font-size:1.6rem;font-weight:800;color:{color};font-family:{mono}">{odd}</div>'
-            f'<div style="font-size:.65rem;color:#2a4060;margin-top:4px">Piyasa %{imp_pct}</div>'
-            f'<div style="font-size:.65rem;color:#3a5570">Model %{model_pct}</div>'
+            f'<div style="font-size:.78rem;color:#2a4060;margin-top:4px">Piyasa %{imp_pct}</div>'
+            f'<div style="font-size:.78rem;color:#a8c4d8">Model %{model_pct}</div>'
             f'{edge_html}'
             f'</div>'
         )
@@ -6090,7 +6039,7 @@ def render_live_match(m, live_stats, lp, analysis_text, hf, af, h2h):
         f'<div class="live-dot"></div>'
         f'<span class="live-badge">CANLI</span>'
         f'<span class="live-title">{h} <b style="color:#d0dce8"> vs </b>{a}'
-        f' &nbsp;·&nbsp; <span style="color:#4a6880;font-size:.78rem">{phase}</span></span>'
+        f' &nbsp;·&nbsp; <span style="color:#9ab2c8;font-size:.78rem">{phase}</span></span>'
         f'<span class="live-minute">{minute}\'</span>'
         f'</div>', unsafe_allow_html=True
     )
@@ -6165,7 +6114,7 @@ def render_live_match(m, live_stats, lp, analysis_text, hf, af, h2h):
     mom = lp.get("momentum_h", 50)
     stat_html += f"""
 <div class="momentum-wrap">
-  <div style="font-size:.54rem;color:#4a6880;text-transform:uppercase;letter-spacing:.1em;margin-bottom:4px">
+  <div style="font-size:.78rem;color:#9ab2c8;text-transform:uppercase;letter-spacing:.1em;margin-bottom:4px">
     Momentum &nbsp;<span style="color:#4c9eff">{h[:12]}</span> ← → <span style="color:#ff7070">{a[:12]}</span>
   </div>
   <div class="mom-bar-track">
@@ -6180,7 +6129,7 @@ def render_live_match(m, live_stats, lp, analysis_text, hf, af, h2h):
         st.markdown(f"""
 <div style="background:#09101e;border:2px solid #1d4ed8;border-radius:10px;
 padding:.9rem 1.4rem;margin-bottom:.7rem">
-  <div style="font-size:.56rem;font-weight:700;letter-spacing:.13em;text-transform:uppercase;
+  <div style="font-size:.78rem;font-weight:700;letter-spacing:.13em;text-transform:uppercase;
   color:#4c9eff;margin-bottom:8px;padding-bottom:4px;border-bottom:1px solid #1c2e44">
   ⏱ İLK YARI — {ht_rem} dakika kaldı &nbsp;·&nbsp; Mevcut: {h_sc}–{a_sc}</div>
   <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:6px;margin-bottom:6px">
@@ -6194,7 +6143,7 @@ padding:.9rem 1.4rem;margin-bottom:.7rem">
     {_prob_box("Snrk İY Gol DEP", lp.get('ht_next_a', 0))}
     {_prob_box("Bkl.İY Gol", lp.get('expected_ht', 0), is_xg=True)}
   </div>
-  <div style="margin-top:8px;font-size:.62rem;color:#4a6880">
+  <div style="margin-top:8px;font-size:.78rem;color:#9ab2c8">
     Tarihsel → {h}: İY ort <b style="color:#4c9eff">{fv(hf,'ht_avg_gf',0)}</b> gol &nbsp;|&nbsp;
     {a}: İY ort <b style="color:#ff7070">{fv(af,'ht_avg_gf',0)}</b> gol &nbsp;|&nbsp;
     H2H İY: {h2h.get('ht_hw',0)}G–{h2h.get('ht_dr',0)}B–{h2h.get('ht_aw',0)}M
@@ -6206,10 +6155,10 @@ padding:.9rem 1.4rem;margin-bottom:.7rem">
         st.markdown(f"""
 <div style="background:#09101e;border:1px solid #1c2e44;border-radius:8px;
 padding:.7rem 1.2rem;margin-bottom:.7rem;display:flex;align-items:center;gap:12px">
-  <div style="font-size:.56rem;font-weight:700;color:#4a6880;text-transform:uppercase;letter-spacing:.1em">İY Sonucu</div>
+  <div style="font-size:.78rem;font-weight:700;color:#9ab2c8;text-transform:uppercase;letter-spacing:.1em">İY Sonucu</div>
   <div style="font-size:1.1rem;font-weight:800;color:#d0dce8;font-family:JetBrains Mono,monospace">{ht_h}–{ht_a}</div>
-  <div style="font-size:.68rem;color:#4a6880">{ht_winner}</div>
-  <div style="margin-left:auto;font-size:.62rem;color:#4a6880">
+  <div style="font-size:.78rem;color:#9ab2c8">{ht_winner}</div>
+  <div style="margin-left:auto;font-size:.78rem;color:#9ab2c8">
     2. Yarı için → {h}: 2Y ort <b style="color:#4c9eff">{fv(hf,'st_avg_gf',0)}</b> &nbsp;|&nbsp;
     {a}: 2Y ort <b style="color:#ff7070">{fv(af,'st_avg_gf',0)}</b>
   </div>
@@ -6219,8 +6168,8 @@ padding:.7rem 1.2rem;margin-bottom:.7rem;display:flex;align-items:center;gap:12p
     st.markdown(f"""
 <div style="background:#09101e;border:1px solid #1c2e44;border-radius:10px;
 padding:.9rem 1.4rem;margin-bottom:.7rem">
-  <div style="font-size:.56rem;font-weight:700;letter-spacing:.13em;text-transform:uppercase;
-  color:#4a6880;margin-bottom:8px;padding-bottom:4px;border-bottom:1px solid #1c2e44">
+  <div style="font-size:.78rem;font-weight:700;letter-spacing:.13em;text-transform:uppercase;
+  color:#9ab2c8;margin-bottom:8px;padding-bottom:4px;border-bottom:1px solid #1c2e44">
   🏁 MAÇ SONU — {ms_rem} dakika kaldı &nbsp;·&nbsp; Bklenen ek gol: {lp.get('expected_remaining',0)}</div>
   <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:6px;margin-bottom:6px">
     {_prob_box("Snrk Gol EV",  lp.get('p_next_h',0))}
@@ -6251,8 +6200,8 @@ padding:.9rem 1.4rem;margin-bottom:.7rem">
             st.markdown(f"""
 <div style="background:#0d1829;border:1px solid #1c2e44;border-radius:8px;
 padding:.75rem 1.1rem;margin-bottom:.6rem">
-  <div style="font-size:.54rem;font-weight:700;letter-spacing:.12em;text-transform:uppercase;
-  color:#4a6880;margin-bottom:5px">📊 Canlı Durum</div>
+  <div style="font-size:.78rem;font-weight:700;letter-spacing:.12em;text-transform:uppercase;
+  color:#9ab2c8;margin-bottom:5px">📊 Canlı Durum</div>
   <div style="font-size:.76rem;color:#7a9ab8;line-height:1.75">{durum}</div>
 </div>""", unsafe_allow_html=True)
 
@@ -6260,13 +6209,13 @@ padding:.75rem 1.1rem;margin-bottom:.6rem">
             st.markdown(f"""
 <div style="background:#060f20;border:1px solid #1d4ed8;border-radius:8px;
 padding:.75rem 1.1rem;margin-bottom:.6rem">
-  <div style="font-size:.54rem;font-weight:700;letter-spacing:.12em;text-transform:uppercase;
+  <div style="font-size:.78rem;font-weight:700;letter-spacing:.12em;text-transform:uppercase;
   color:#4c9eff;margin-bottom:5px">⏱ İlk Yarı Analizi</div>
   <div style="font-size:.76rem;color:#7a9ab8;line-height:1.75">{iy_analiz}</div>
 </div>""", unsafe_allow_html=True)
 
         if iy_recs:
-            st.markdown('<div style="font-size:.54rem;font-weight:700;letter-spacing:.12em;'
+            st.markdown('<div style="font-size:.78rem;font-weight:700;letter-spacing:.12em;'
                        'text-transform:uppercase;color:#4c9eff;margin-bottom:5px">⏱ İY Bahis Tavsiyeleri</div>',
                        unsafe_allow_html=True)
             cols = st.columns(len(iy_recs))
@@ -6283,8 +6232,8 @@ padding:.75rem 1.1rem;margin-bottom:.6rem">
 </div>""", unsafe_allow_html=True)
 
         if all_recs:
-            st.markdown('<div style="font-size:.54rem;font-weight:700;letter-spacing:.12em;'
-                       'text-transform:uppercase;color:#4a6880;margin:.6rem 0 5px">🏁 MS Bahis Tavsiyeleri</div>',
+            st.markdown('<div style="font-size:.78rem;font-weight:700;letter-spacing:.12em;'
+                       'text-transform:uppercase;color:#9ab2c8;margin:.6rem 0 5px">🏁 MS Bahis Tavsiyeleri</div>',
                        unsafe_allow_html=True)
             cols = st.columns(len(all_recs))
             for rec, col in zip(all_recs, cols):
@@ -6321,11 +6270,11 @@ def _prob_box(label, val, is_xg=False):
         sub     = ""
     return (f'<div style="background:#111f35;border:1px solid #1c2e44;border-radius:6px;'
             f'padding:7px 4px;text-align:center">'
-            f'<div style="font-size:.52rem;color:#4a6880;text-transform:uppercase;'
+            f'<div style="font-size:.78rem;color:#9ab2c8;text-transform:uppercase;'
             f'letter-spacing:.07em;margin-bottom:2px">{label}</div>'
             f'<div style="font-size:1.05rem;font-weight:800;color:{color};'
             f'font-family:JetBrains Mono,monospace">{display}</div>'
-            + (f'<div style="font-size:.52rem;color:#4a6880">{sub}</div>' if sub else '')
+            + (f'<div style="font-size:.78rem;color:#9ab2c8">{sub}</div>' if sub else '')
             + '</div>')
 
 def _parse_goal_bets(text):
@@ -7034,7 +6983,7 @@ def render_vs_ui(match, hf, af, h2h, hxg, axg, h_htxg, a_htxg,
   <div class="xg-bar-section">
     <div class="xg-label">
       <span style="color:#2563eb">xG {hxg}</span>
-      <span style="color:#3a5570;font-size:.65rem">BEKLENEN GOL (xG)</span>
+      <span style="color:#a8c4d8;font-size:.78rem">BEKLENEN GOL (xG)</span>
       <span style="color:#dc2626">xG {axg}</span>
     </div>
     <div class="xg-bar-wrap">
@@ -7044,7 +6993,7 @@ def render_vs_ui(match, hf, af, h2h, hxg, axg, h_htxg, a_htxg,
     </div>
     <div class="xg-label">
       <span>İY xG: {h_htxg}</span>
-      <span style="color:#1a3050">Toplam: {round(total_xg,2)}</span>
+      <span style="color:#8fa9c1">Toplam: {round(total_xg,2)}</span>
       <span>İY xG: {a_htxg}</span>
     </div>
   </div>
@@ -7186,32 +7135,32 @@ def render_vs_ui(match, hf, af, h2h, hxg, axg, h_htxg, a_htxg,
   <div style="display:grid;grid-template-columns:1fr 80px 1fr;gap:8px;align-items:center;margin:8px 0">
     <div style="text-align:right">
       <span style="font-size:1.4rem;font-weight:800;color:#60a5fa;font-family:'JetBrains Mono',monospace">{h2h['hw']}</span>
-      <span style="font-size:.7rem;color:#2a4060;margin-left:4px">GALİBİYET</span>
+      <span style="font-size:.78rem;color:#2a4060;margin-left:4px">GALİBİYET</span>
     </div>
     <div style="text-align:center">
       <span style="font-size:1.4rem;font-weight:800;color:#fbbf24;font-family:'JetBrains Mono',monospace">{h2h['dr']}</span>
-      <div style="font-size:.6rem;color:#2a4060">BERAB.</div>
+      <div style="font-size:.78rem;color:#2a4060">BERAB.</div>
     </div>
     <div>
-      <span style="font-size:.7rem;color:#2a4060;margin-right:4px">GALİBİYET</span>
+      <span style="font-size:.78rem;color:#2a4060;margin-right:4px">GALİBİYET</span>
       <span style="font-size:1.4rem;font-weight:800;color:#f87171;font-family:'JetBrains Mono',monospace">{h2h['aw']}</span>
     </div>
   </div>
   <div style="display:grid;grid-template-columns:1fr 80px 1fr;gap:8px;margin-bottom:10px">
-    <div style="text-align:right;font-size:.7rem;color:#2a4060">%{h2h['hw_pct']}</div>
-    <div style="text-align:center;font-size:.7rem;color:#2a4060">%{h2h['dr_pct']}</div>
-    <div style="text-align:left;font-size:.7rem;color:#2a4060">%{h2h['aw_pct']}</div>
+    <div style="text-align:right;font-size:.78rem;color:#2a4060">%{h2h['hw_pct']}</div>
+    <div style="text-align:center;font-size:.78rem;color:#2a4060">%{h2h['dr_pct']}</div>
+    <div style="text-align:left;font-size:.78rem;color:#2a4060">%{h2h['aw_pct']}</div>
   </div>
   <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:8px">
     <div>
       <div class="dp-section-title" style="margin-bottom:5px">İY Sonuçları</div>
-      <div style="font-size:.78rem;color:#3a5570">{h}: {h2h['ht_hw']}G / X:{h2h['ht_dr']} / {a}: {h2h['ht_aw']}M</div>
-      <div style="font-size:.68rem;color:#1a3050">%{h2h['ht_hw_pct']} / %{h2h['ht_dr_pct']} / %{h2h['ht_aw_pct']}</div>
+      <div style="font-size:.78rem;color:#a8c4d8">{h}: {h2h['ht_hw']}G / X:{h2h['ht_dr']} / {a}: {h2h['ht_aw']}M</div>
+      <div style="font-size:.78rem;color:#8fa9c1">%{h2h['ht_hw_pct']} / %{h2h['ht_dr_pct']} / %{h2h['ht_aw_pct']}</div>
     </div>
     <div>
       <div class="dp-section-title" style="margin-bottom:5px">Gol İstatistikleri</div>
-      <div style="font-size:.78rem;color:#3a5570">Ort: {h2h['avg_goals']} gol/maç</div>
-      <div style="font-size:.68rem;color:#1a3050">2.5Üst: %{h2h['o25_pct']} · KG VAR: %{h2h['btts_pct']}</div>
+      <div style="font-size:.78rem;color:#a8c4d8">Ort: {h2h['avg_goals']} gol/maç</div>
+      <div style="font-size:.78rem;color:#8fa9c1">2.5Üst: %{h2h['o25_pct']} · KG VAR: %{h2h['btts_pct']}</div>
     </div>
   </div>
   <div class="dp-section-title" style="margin-bottom:5px">Son MS Skorları</div>
@@ -7383,7 +7332,7 @@ def render_vs_ui(match, hf, af, h2h, hxg, axg, h_htxg, a_htxg,
             '<div class="skor-box"><div class="sb-score">' + label +
             '</div><div class="sb-pct">%' + f'{pct:.2f}' + '</div></div>'
         )
-    critical_html += '</div><div style="font-size:.61rem;color:#4a6880;margin-top:6px">'
+    critical_html += '</div><div style="font-size:.78rem;color:#9ab2c8;margin-top:6px">'
     critical_html += f'İY/MS 1/2: <b>%{stats.get("rev12", 0):.2f}</b> · İY/MS 2/1: <b>%{stats.get("rev21", 0):.2f}</b> · '
     critical_html += f'Model kapsama oranı: <b>%{stats.get("coverage_pct", 0):.3f}</b>'
     critical_html += '</div></div>'
@@ -7452,7 +7401,7 @@ def render_vs_ui(match, hf, af, h2h, hxg, axg, h_htxg, a_htxg,
         model_color = hot_color if is_hot else "#3a5570"
         h2h_color   = hot_color if h2h_pct > 15 else "#3a5570"
         t1_color    = "#34d399" if team1_pct >= 60 else "#3a5570"
-        extra_div   = f'<div style="font-size:.68rem;color:#3a5570;margin-top:6px;line-height:1.5;padding-top:6px;border-top:1px solid #0a1e30">{extra_text}</div>' if extra_text else ""
+        extra_div   = f'<div style="font-size:.78rem;color:#a8c4d8;margin-top:6px;line-height:1.5;padding-top:6px;border-top:1px solid #0a1e30">{extra_text}</div>' if extra_text else ""
         return f"""<div class="{card_cls}">
   <div class="dc-title" style="color:{title_color}">{title}</div>
   <div class="dc-explain">{explain}</div>
@@ -7506,17 +7455,17 @@ def render_vs_ui(match, hf, af, h2h, hxg, axg, h_htxg, a_htxg,
         pat_n = pattern_data.get("n", 0) if pattern_data else 0
         if not pattern_data or pat_n < 30:
             return (f'<div style="background:#0a1320;border:1px dashed #2a3a4a;border-radius:8px;'
-                    f'padding:.5rem .8rem;font-size:.66rem;color:#4a6880">'
+                    f'padding:.5rem .8rem;font-size:.78rem;color:#9ab2c8">'
                     f'💣 {title} — yeterli geçmiş-pattern örneklemi yok ({pat_n} maç < 30 eşik), '
                     f'sürpriz zorlanmıyor.</div>')
         pat_pct = pattern_data.get("trn_pct", {}).get(combo_key, None)
         if pat_pct is None:
             return (f'<div style="background:#0a1320;border:1px dashed #2a3a4a;border-radius:8px;'
-                    f'padding:.5rem .8rem;font-size:.66rem;color:#4a6880">'
+                    f'padding:.5rem .8rem;font-size:.78rem;color:#9ab2c8">'
                     f'💣 {title} — bu kombinasyon geçmiş {pat_n} maçlık pattern verisinde görülmedi.</div>')
         return f"""
 <div style="background:#0e0900;border:1px solid #b45309;border-radius:8px;padding:.6rem .9rem">
-  <div style="font-size:.58rem;font-weight:700;letter-spacing:.1em;text-transform:uppercase;
+  <div style="font-size:.78rem;font-weight:700;letter-spacing:.1em;text-transform:uppercase;
   color:#f5a623;margin-bottom:4px">💣 SÜRPRİZ SENARYO — İY/MS {combo_key}</div>
   <div style="font-size:.72rem;color:#a8c4d8;line-height:1.7">
     Benzer gerçek oranlı maçlar ({pat_n}): <b>%{pat_pct}</b><br>
@@ -7555,8 +7504,8 @@ def render_vs_ui(match, hf, af, h2h, hxg, axg, h_htxg, a_htxg,
                 st.markdown(f"""
 <div style="background:#111f35;border:1px solid #1c2e44;border-radius:6px;padding:6px 3px;text-align:center">
   <div style="font-size:1rem;font-weight:800;color:#a8c4d8;font-family:JetBrains Mono,monospace">{sc['score']}</div>
-  <div style="font-size:.58rem;color:#4a6880">%{sc['pct']}</div>
-  <div style="font-size:.5rem;color:#2a3a4a">{sc['why'][:25]}</div>
+  <div style="font-size:.78rem;color:#9ab2c8">%{sc['pct']}</div>
+  <div style="font-size:.78rem;color:#8fa9c1">{sc['why'][:25]}</div>
 </div>""", unsafe_allow_html=True)
         st.markdown("</div>", unsafe_allow_html=True)
 
@@ -7571,8 +7520,8 @@ def render_vs_ui(match, hf, af, h2h, hxg, axg, h_htxg, a_htxg,
                 st.markdown(f"""
 <div style="background:#111f35;border:1px solid #1c2e44;border-radius:6px;padding:6px 3px;text-align:center">
   <div style="font-size:1rem;font-weight:800;color:#a8c4d8;font-family:JetBrains Mono,monospace">{sc['score']}</div>
-  <div style="font-size:.58rem;color:#4a6880">%{sc['pct']}</div>
-  <div style="font-size:.5rem;color:#2a3a4a">{sc['why'][:25]}</div>
+  <div style="font-size:.78rem;color:#9ab2c8">%{sc['pct']}</div>
+  <div style="font-size:.78rem;color:#8fa9c1">{sc['why'][:25]}</div>
 </div>""", unsafe_allow_html=True)
         st.markdown("</div>", unsafe_allow_html=True)
 
@@ -7629,7 +7578,7 @@ def render_vs_ui(match, hf, af, h2h, hxg, axg, h_htxg, a_htxg,
     if _ai_summary:
         tav_html += f"""
 <div style="background:#0a1320;border:1px dashed #2a3a4a;border-radius:8px;
-padding:.5rem .8rem;margin-top:6px;font-size:.68rem;color:#4a6880">
+padding:.5rem .8rem;margin-top:6px;font-size:.78rem;color:#9ab2c8">
   🤖 <b>AI yorumu (referans amaçlı, kriter doğrulamasına dahil değil):</b> {_ai_summary[:180]}
 </div>"""
     if skor:
@@ -7675,22 +7624,22 @@ padding:.5rem .8rem;margin-top:6px;font-size:.68rem;color:#4a6880">
 <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:8px">
   <div style="background:#08050f;border:1px solid #4c1d95;border-radius:10px;
   padding:12px;text-align:center">
-    <div style="font-size:.6rem;color:#6d28d9;font-weight:700;
+    <div style="font-size:.78rem;color:#6d28d9;font-weight:700;
     letter-spacing:.1em;text-transform:uppercase;margin-bottom:6px">🕐 İLK YARI ANA TAHMİN</div>
     <div style="font-size:2rem;font-weight:800;color:#c4b5fd;
     font-family:'JetBrains Mono',monospace">{iy_s}</div>
-    <div style="font-size:.6rem;color:#4a6880;margin-top:2px">%{ht_pct_disp}</div>
+    <div style="font-size:.78rem;color:#9ab2c8;margin-top:2px">%{ht_pct_disp}</div>
   </div>
   <div style="background:#040f09;border:1px solid #065f46;border-radius:10px;
   padding:12px;text-align:center">
-    <div style="font-size:.6rem;color:#059669;font-weight:700;
+    <div style="font-size:.78rem;color:#059669;font-weight:700;
     letter-spacing:.1em;text-transform:uppercase;margin-bottom:6px">🏁 MAÇ SONU ANA TAHMİN</div>
     <div style="font-size:2rem;font-weight:800;color:#34d399;
     font-family:'JetBrains Mono',monospace">{ms_s}</div>
-    <div style="font-size:.6rem;color:#4a6880;margin-top:2px">%{ms_pct_disp}</div>
+    <div style="font-size:.78rem;color:#9ab2c8;margin-top:2px">%{ms_pct_disp}</div>
   </div>
 </div>
-<div style="font-size:.6rem;color:#2a3a4a;margin-top:4px;padding:4px 2px">{_pattern_note}</div>"""
+<div style="font-size:.78rem;color:#8fa9c1;margin-top:4px;padding:4px 2px">{_pattern_note}</div>"""
 
     if surprise:
         _surprise_hist = (f"tarihsel benzer maç %{surprise['pattern_pct']:.2f}"
@@ -7707,7 +7656,7 @@ padding:.5rem .8rem;margin-top:6px;font-size:.68rem;color:#4a6880">
 </div>"""
     else:
         tav_html += """
-<div style="font-size:.62rem;color:#4a6880;padding:6px 2px">
+<div style="font-size:.78rem;color:#9ab2c8;padding:6px 2px">
   💣 Sürpriz skor için yeterli veri desteği yok — zorla gösterilmiyor.
 </div>"""
 
@@ -7716,14 +7665,14 @@ padding:.5rem .8rem;margin-top:6px;font-size:.68rem;color:#4a6880">
         f"<b>{banko_pick['market']}</b> — %{banko_pick['pct']:.2f}" +
         (f" · Gerçek oran: {banko_pick['odds']:.2f}" if banko_pick.get("odds") is not None else " · Oran verisi yok") +
         (f" · Model-piyasa farkı: {banko_pick['value_edge_pct']:+.2f} yüzde puan" if banko_pick.get("value_edge_pct") is not None else "") +
-        "<br><span style='color:#4a6880'>Model eşiği ve form örneklemi yeterli. Yine de garanti anlamına gelmez.</span>"
+        "<br><span style='color:#9ab2c8'>Model eşiği ve form örneklemi yeterli. Yine de garanti anlamına gelmez.</span>"
         if banko_pick else
-        "<b>Banko yok — yeterli güven bulunamadı.</b><br><span style='color:#4a6880'>Olasılık, örneklem veya model kapsamı eşiği karşılanmadı.</span>"
+        "<b>Banko yok — yeterli güven bulunamadı.</b><br><span style='color:#9ab2c8'>Olasılık, örneklem veya model kapsamı eşiği karşılanmadı.</span>"
     )
     normal_body = "<br>".join(f"<b>{label}</b> — %{pct:.2f}" for label, pct in normal_rows) or "Model verisi yetersiz; normal skor senaryosu üretilmedi."
     if surprise_scenarios:
         surprise_body = "<br>".join(
-            f"<b>{c['label']}</b> — %{c['pct']:.2f} <span style='color:#4a6880'>· oran verisi yok · {c['reason']}</span>"
+            f"<b>{c['label']}</b> — %{c['pct']:.2f} <span style='color:#9ab2c8'>· oran verisi yok · {c['reason']}</span>"
             for c in surprise_scenarios[:3]
         )
     else:
@@ -7744,7 +7693,7 @@ padding:.5rem .8rem;margin-top:6px;font-size:.68rem;color:#4a6880">
     tav_html += f"""
 <div style="background:#0a1320;border:1px solid #1c2e44;border-radius:9px;
 padding:.7rem .9rem;margin-top:10px">
-  <div style="font-size:.58rem;font-weight:700;letter-spacing:.1em;text-transform:uppercase;
+  <div style="font-size:.78rem;font-weight:700;letter-spacing:.1em;text-transform:uppercase;
   color:#00e5a0;margin-bottom:6px">🎯 NİHAİ TAHMİN</div>
   <div style="font-size:.72rem;color:#a8c4d8;line-height:1.9">
     Maç Sonu: <b style="color:#34d399">{ms_s}</b> &nbsp;·&nbsp;
@@ -7881,7 +7830,7 @@ if app_mode == "🔴 Canlı Maçlar":
     if not st.session_state["live_matches"]:
         st.markdown("""
 <div style="background:#0d1829;border:1px solid #1c2e44;border-radius:10px;
-padding:2rem;text-align:center;color:#4a6880;font-size:.82rem">
+padding:2rem;text-align:center;color:#9ab2c8;font-size:.82rem">
   🔴 <b style="color:#d0dce8">Canlı Maçları Çek</b> butonuna bas, ardından <b style="color:#d0dce8">Tümünü Analiz Et</b>
 </div>""", unsafe_allow_html=True)
     else:
@@ -7942,10 +7891,10 @@ padding:.7rem 1rem;display:flex;align-items:center;gap:10px">
   <div style="flex:1">
     <div style="font-size:.9rem;font-weight:800;color:#d0dce8;
     font-family:JetBrains Mono,monospace">{bp['market']}</div>
-    <div style="font-size:.62rem;color:#4a6880;margin-top:2px">
+    <div style="font-size:.78rem;color:#9ab2c8;margin-top:2px">
       {bp['match']} · {bp['score']} · {bp['minute']}'
     </div>
-    <div style="font-size:.62rem;color:#7a9ab8;margin-top:1px">{bp.get('why','')}</div>
+    <div style="font-size:.78rem;color:#7a9ab8;margin-top:1px">{bp.get('why','')}</div>
   </div>
   <div style="background:{prob_color};color:#04180a;font-size:.72rem;font-weight:800;
   padding:4px 10px;border-radius:5px;white-space:nowrap">%{bp['prob']:.0f}</div>
@@ -7954,7 +7903,7 @@ padding:.7rem 1rem;display:flex;align-items:center;gap:10px">
             st.markdown(f"""
 <div style="background:#09101e;border:2px solid #3ecf7a;border-radius:12px;
 padding:1rem 1.2rem;margin-bottom:1rem">
-  <div style="font-size:.56rem;font-weight:800;letter-spacing:.15em;color:#3ecf7a;
+  <div style="font-size:.78rem;font-weight:800;letter-spacing:.15em;color:#3ecf7a;
   text-transform:uppercase;margin-bottom:8px;display:flex;align-items:center;gap:6px">
     🏆 ŞİMDİ AL — Aktif Canlı Tavsiyeler (Olasılığa Göre Sıralı)
   </div>
@@ -8003,14 +7952,14 @@ padding:1rem 1.2rem;margin-bottom:1rem">
                             st.markdown(f"""
 <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;margin-bottom:.6rem">
   <div style="background:#04180a;border:1px solid #3ecf7a;border-radius:8px;padding:.55rem .9rem">
-    <div style="font-size:.5rem;color:#3ecf7a;font-weight:700;text-transform:uppercase;margin-bottom:2px">📊 Model</div>
+    <div style="font-size:.78rem;color:#3ecf7a;font-weight:700;text-transform:uppercase;margin-bottom:2px">📊 Model</div>
     <div style="font-size:.85rem;font-weight:800;color:#d0dce8;font-family:JetBrains Mono,monospace">{auto_pick['market']}</div>
-    <div style="font-size:.6rem;color:#4a6880">%{auto_pick['prob']:.0f} · {auto_pick.get('why','')[:50]}</div>
+    <div style="font-size:.78rem;color:#9ab2c8">%{auto_pick['prob']:.0f} · {auto_pick.get('why','')[:50]}</div>
   </div>
   <div style="background:#060f20;border:1px solid #1d4ed8;border-radius:8px;padding:.55rem .9rem">
-    <div style="font-size:.5rem;color:#4c9eff;font-weight:700;text-transform:uppercase;margin-bottom:2px">🤖 AI</div>
+    <div style="font-size:.78rem;color:#4c9eff;font-weight:700;text-transform:uppercase;margin-bottom:2px">🤖 AI</div>
     <div style="font-size:.85rem;font-weight:800;color:#d0dce8;font-family:JetBrains Mono,monospace">{groq_pick['market']}</div>
-    <div style="font-size:.6rem;color:#4a6880">{groq_pick.get('why','')[:60]}</div>
+    <div style="font-size:.78rem;color:#9ab2c8">{groq_pick.get('why','')[:60]}</div>
   </div>
 </div>""", unsafe_allow_html=True)
                     lc_tmp2 = _live_code(lm)
@@ -8027,7 +7976,7 @@ padding:1rem 1.2rem;margin-bottom:1rem">
                                 f'padding:5px 0;border-bottom:1px solid #1c2e44">'
                                 f'<div style="font-size:.82rem;font-weight:700;color:#d0dce8;'
                                 f'font-family:JetBrains Mono,monospace;flex:1">{bp["market"]}</div>'
-                                f'<div style="font-size:.66rem;color:#4a6880;flex:2">{bp.get("why","")}</div>'
+                                f'<div style="font-size:.78rem;color:#9ab2c8;flex:2">{bp.get("why","")}</div>'
                                 f'<div style="background:{pcolor};color:#04180a;font-size:.72rem;'
                                 f'font-weight:800;padding:3px 10px;border-radius:4px;white-space:nowrap">'
                                 f'%{pc:.0f}</div></div>'
@@ -8035,8 +7984,8 @@ padding:1rem 1.2rem;margin-bottom:1rem">
                         st.markdown(
                             f'<div style="background:#09101e;border:1px solid #1c2e44;'
                             f'border-radius:8px;padding:.7rem 1rem;margin-bottom:.6rem">'
-                            f'<div style="font-size:.54rem;font-weight:700;letter-spacing:.12em;'
-                            f'text-transform:uppercase;color:#4a6880;margin-bottom:6px">'
+                            f'<div style="font-size:.78rem;font-weight:700;letter-spacing:.12em;'
+                            f'text-transform:uppercase;color:#9ab2c8;margin-bottom:6px">'
                             f'🎯 Tavsiyeler — Olasılığa Göre</div>'
                             + rows_html + '</div>',
                             unsafe_allow_html=True
@@ -8045,10 +7994,10 @@ padding:1rem 1.2rem;margin-bottom:1rem">
                         st.markdown(f"""
 <div style="background:#04180a;border:1px solid #3ecf7a;border-radius:8px;
 padding:.6rem 1rem;margin-bottom:.6rem;display:flex;align-items:center;gap:10px">
-  <span style="font-size:.56rem;font-weight:800;letter-spacing:.12em;color:#3ecf7a;text-transform:uppercase">ŞİMDİ AL</span>
+  <span style="font-size:.78rem;font-weight:800;letter-spacing:.12em;color:#3ecf7a;text-transform:uppercase">ŞİMDİ AL</span>
   <span style="font-size:.9rem;font-weight:800;color:#d0dce8;font-family:JetBrains Mono,monospace">{auto_pick['market']}</span>
-  <span style="font-size:.68rem;color:#4a6880;flex:1">{auto_pick.get('why','')}</span>
-  <span style="background:#3ecf7a;color:#04180a;font-size:.68rem;font-weight:800;padding:3px 9px;border-radius:4px">%{auto_pick['prob']:.0f}</span>
+  <span style="font-size:.78rem;color:#9ab2c8;flex:1">{auto_pick.get('why','')}</span>
+  <span style="background:#3ecf7a;color:#04180a;font-size:.78rem;font-weight:800;padding:3px 9px;border-radius:4px">%{auto_pick['prob']:.0f}</span>
 </div>""", unsafe_allow_html=True)
 
                     render_live_match(lm, live_stats, lp, atxt, ld["hf"], ld["af"], ld["h2h"])
@@ -8354,75 +8303,12 @@ def _render_walk_forward_result(bt_result, title="Walk-forward test"):
 # ══════════════════════════════════════════════════════════════════
 # GEÇMİŞ VERİDE WALK-FORWARD BACKTEST
 # ══════════════════════════════════════════════════════════════════
-with st.expander("📈 Modeli geçmiş maçlarda test et (walk-forward backtest)", expanded=False):
-    st.caption("Tahminler sadece maç tarihinden önceki sonuçlarla üretilir. Böylece gelecek sonuçları geçmiş tahminlere sızdırmayan kronolojik test yapılır.")
-    auto_col, info_col = st.columns([1, 1.5])
-    with auto_col:
-        _auto_couk = (_CSV_HT.get((sel_league_obj or {}).get("curated_key"))
-                      or (FD_ORG_TO_COUK.get(sel_code) if sel_code else None))
-        _auto_btn = st.button(
-            f"📥 Seçili ligde son {n_seasons} sezonu indir ve test et",
-            key="walk_forward_auto_history",
-            use_container_width=True,
-            disabled=not bool(_auto_couk),
-        )
-    with info_col:
-        if _auto_couk:
-            st.caption(f"Kaynak: football-data.co.uk · lig kodu {_auto_couk}. İndirme yalnızca düğmeye basınca yapılır.")
-        else:
-            st.caption("Otomatik tarihsel test için football-data.co.uk tarafından desteklenen bir lig seçin veya aşağıya CSV yükleyin.")
-    if _auto_btn and _auto_couk:
-        try:
-            with st.spinner(f"{sel_label} için {n_seasons} sezon geçmiş verisi alınıyor ve kronolojik test çalıştırılıyor..."):
-                _historical_rows = fetch_all_seasons(_auto_couk, n_seasons)
-                if _historical_rows:
-                    _historical_result = walk_forward_backtest(pd.DataFrame(_historical_rows))
-                    st.session_state["walk_forward_auto_history_result"] = {
-                        "signature": (_auto_couk, n_seasons), "result": _historical_result,
-                        "league": sel_label, "seasons": n_seasons,
-                    }
-                else:
-                    st.session_state["walk_forward_auto_history_result"] = {
-                        "signature": (_auto_couk, n_seasons),
-                        "result": {"error": "Geçmiş kaynak veri alınamadı. Ağ, kaynak veya lig kodunu kontrol edin."},
-                        "league": sel_label, "seasons": n_seasons,
-                    }
-        except Exception as _auto_bt_exc:
-            st.session_state["walk_forward_auto_history_result"] = {
-                "signature": (_auto_couk, n_seasons),
-                "result": {"error": f"Otomatik geçmiş test başarısız: {_auto_bt_exc}"},
-                "league": sel_label, "seasons": n_seasons,
-            }
-    _auto_state = st.session_state.get("walk_forward_auto_history_result")
-    if _auto_state and _auto_state.get("signature") == (_auto_couk, n_seasons):
-        _render_walk_forward_result(
-            _auto_state.get("result", {}),
-            f"Otomatik tarihsel test · {_auto_state.get('league')} · {_auto_state.get('seasons')} sezon",
-        )
-    st.divider()
-    st.caption("Alternatif: football-data.co.uk biçimindeki CSV dosyanızı yükleyin. Tarih, takım ve skor sütunları zorunludur; B365H/B365D/B365A benzeri oran sütunları varsa ROI ayrıca ölçülür.")
-    backtest_file = st.file_uploader("Geçmiş maç CSV", type=["csv"], key="walk_forward_backtest_csv")
-    if backtest_file is not None:
-        try:
-            _bt_df = pd.read_csv(backtest_file)
-            if len(_bt_df.columns) <= 1:
-                backtest_file.seek(0)
-                _bt_df = pd.read_csv(backtest_file, sep=";")
-            with st.spinner("Geçmiş maçlar kronolojik olarak test ediliyor..."):
-                _bt = walk_forward_backtest(_bt_df)
-            _render_walk_forward_result(_bt, "Yüklenen CSV test sonucu")
-        except Exception as _bt_exc:
-            st.error(f"CSV okunamadı veya test başarısız: {_bt_exc}")
-
 # ══════════════════════════════════════════════════════════════════
 # KONTROLLER
 # ══════════════════════════════════════════════════════════════════
-c1,c2,c3 = st.columns([3,2,2])
-with c1: st.markdown(f"**{sel_label}** · {sel_date.strftime('%d.%m.%Y')}")
-with c2: fetch_btn = st.button("🔍 Maçları Çek", type="primary", use_container_width=True)
-with c3: all_btn   = st.button("🤖 Tümünü Analiz Et", use_container_width=True)
-retry_btn = st.button("🧹 Önbelleği temizle ve yeniden çek", use_container_width=True,
-                      help="Sağlayıcıdan gelen boş/hatalı yanıtlar 90 sn saklanır; bu düğme onları siler ve maçları yeniden çeker.")
+fetch_btn = _slot_btn.button("🔍 Maçları Çek", type="primary", use_container_width=True)
+retry_btn = st.sidebar.button("🧹 Önbelleği temizle ve yeniden çek", use_container_width=True,
+                              help="Sonuçlar eksik veya eski görünüyorsa kullan.")
 if retry_btn:
     for _fn in (highlightly_fixtures, ninjas_fixtures, _espn_scoreboard, _openliga_season):
         try:
@@ -8430,13 +8316,12 @@ if retry_btn:
         except Exception:
             pass
     fetch_btn = True
-st.divider()
 
 # ══════════════════════════════════════════════════════════════════
 # MAÇLARI ÇEK
 # ══════════════════════════════════════════════════════════════════
 if fetch_btn:
-    with st.spinner("📡 Maçlar çekiliyor (API-Football → Highlightly → API Ninjas → football-data.org)..."):
+    with st.spinner("Maçlar çekiliyor..."):
         matches, _match_source, _match_hint, _sofa_meta = get_matches_for_selection(
             AF_KEY_DEFAULT, sel_all_leagues, sel_af_id, sel_season_year,
             sel_code, sel_date.strftime("%Y-%m-%d"), max_match, league_index,
@@ -8471,7 +8356,6 @@ if fetch_btn:
     st.session_state.matches=matches
     st.session_state.mdata={}
     st.session_state.analyses={}
-    st.success(f"✅ {len(matches)} maç! · Kaynak: {_match_source}")
     with st.spinner("📊 Lig verileri..."):
         standings = get_standings_dispatch(
             AF_KEY_DEFAULT, _source, sel_af_id, sel_season_year, sel_code, _sofa_meta,
@@ -8675,33 +8559,12 @@ if fetch_btn:
     time.sleep(0.3)
     bar.empty()
     st.session_state["_last_diagnostics"] = list(_PROVIDER_DIAGNOSTICS)
-    st.success("✅ Veriler hazır! Analiz için maç seç.")
+    st.session_state["_fetched_at"] = time.time()
+    st.session_state["_fetched_scope"] = (str(sel_date), sel_label)
 
 # ══════════════════════════════════════════════════════════════════
 # TOPLU ANALİZ
 # ══════════════════════════════════════════════════════════════════
-if all_btn:
-    if not st.session_state.mdata:
-        st.warning("Önce Maçları Çek!")
-    else:
-        items=list(st.session_state.mdata.items())
-        bar2=st.progress(0)
-        for i,(mid,d) in enumerate(items):
-            hn=d["match"]["homeTeam"]["name"]
-            an=d["match"]["awayTeam"]["name"]
-            bar2.progress(i/len(items),text=f"({i+1}/{len(items)}) {hn}–{an}")
-            if d.get("form_missing") or not d.get("prompt"):
-                st.info(f"{hn}–{an}: veri yetersiz, model tahmini atlandı.")
-                continue
-            result = groq_call(d["prompt"])
-            st.session_state.analyses[mid] = result
-            if i < len(items) - 1:
-                time.sleep(8)
-        bar2.progress(1.0)
-        time.sleep(0.3)
-        bar2.empty()
-        st.success("✅ Tümü tamamlandı!")
-
 # ══════════════════════════════════════════════════════════════════
 # MAÇ TARAMA — İY Skor & Dönüş Olasılıkları (madde: kullanıcı isteği)
 # Groq analiz beklemez — 'Maçları Çek' anında hesaplanmış Poisson/istatistik
@@ -8729,98 +8592,6 @@ def classify_scan_bucket(model_available, has_banko, surprise_score, threshold=5
         peak = 0.0
     return "💣 SÜRPRİZ" if peak >= float(threshold) else "🟡 NORMAL"
 
-
-if st.session_state.matches and st.session_state.mdata:
-    st.markdown("### 🎯 Maç Tarama — İY Skor & Dönüş Olasılıkları")
-    st.caption("Groq analizi beklemez, 'Maçları Çek' sonrası anında hesaplanır. "
-               "İY 2-1 / 1-2 / 2-2 gibi yüksek-varyans skorlar ve İY/MS dönüş "
-               "(2/1, 1/2) ile MS 3-3 olasılıkları ayrıca gösterilir; model/veri "
-               "eşiklerini sağlayanlar 🟢 BANKO, diğerleri 🟡 NORMAL veya 💣 SÜRPRİZ "
-               "olarak sınıflandırılır (LLM metnine değil hesaplanan sayılara dayanır). "
-               "Takım formu bulunamayan maçlar lig ortalamasıyla hesaplanır ve 🔴 DÜŞÜK VERİ olarak işaretlenir.")
-
-    _screen_rows = []
-    for _mid, _d in st.session_state.mdata.items():
-        _m = _d["match"]
-        _hn = _m["homeTeam"]["name"]; _an = _m["awayTeam"]["name"]
-        _stats = _d.get("stats", {})
-        _top_ht = _d.get("top_ht", [])
-        _ht21 = _ht_score_pct(_top_ht, 2, 1)
-        _ht12 = _ht_score_pct(_top_ht, 1, 2)
-        _ht22 = _ht_score_pct(_top_ht, 2, 2)
-        _ms33 = score_probability(_d.get("top_ms", []), 3, 3)
-        _rev21 = _stats.get("rev21", 0)
-        _rev12 = _stats.get("rev12", 0)
-        try:
-            _ranked = build_confidence_ranked_picks(
-                _stats, _d.get("odds_analysis"), _d.get("hf", {}), _d.get("af", {}),
-                _d.get("h2h", {}), _hn, _an, pattern_data=_d.get("pattern_data")
-            )
-        except Exception:
-            _ranked = []
-        _top_pick = next((p for p in _ranked if p.get("label") == "GÜÇLÜ"), None)
-        _variance_score = max(_ht21, _ht12, _ht22, _rev21, _rev12, _ms33)
-        _surprise_candidates = build_surprise_scenarios(_d.get("top_ms", []), _top_ht, _stats)
-        _etiket = classify_scan_bucket(
-            bool(not _d.get("form_missing") and _stats.get("model_available", False)),
-            bool(_top_pick), _variance_score, threshold=5.0
-        )
-        if _d.get("form_partial"):
-            _etiket = "🔴 DÜŞÜK VERİ"
-        _screen_rows.append({
-            "Lig": f"{_d.get('league_country', '')} · {_d.get('league_name', '')}",
-            "Maç": f"{_hn} — {_an}",
-            "Veri": _d.get("veri", ""),
-            "İY 2-1 %": _ht21, "İY 1-2 %": _ht12, "İY 2-2 %": _ht22,
-            "MS 3-3 %": round(_ms33, 3),
-            "Dönüş 2/1 %": _rev21, "Dönüş 1/2 %": _rev12,
-            "En Güçlü Bahis": (f"{_top_pick['market']} (%{_top_pick['pct']:.0f})"
-                               if _top_pick else "-"),
-            "Etiket": _etiket,
-            "_mid": _mid,
-        })
-
-    _c1, _c2 = st.columns([2, 1])
-    with _c1:
-        _filter_pick = st.radio(
-            "Filtre",
-            ["Tümü", "🟢 Banko", "🟡 Normal", "💣 Sürpriz", "🔴 Düşük veri"],
-            horizontal=True, key="screen_filter"
-        )
-    with _c2:
-        _sort_key = st.selectbox(
-            "Sırala",
-            ["İY 2-1 %", "İY 1-2 %", "İY 2-2 %", "MS 3-3 %", "Dönüş 2/1 %", "Dönüş 1/2 %"],
-            key="screen_sort"
-        )
-
-    if _filter_pick.startswith("🟢"):
-        _filtered = [r for r in _screen_rows if r["Etiket"].startswith("🟢")]
-    elif _filter_pick.startswith("🟡"):
-        _filtered = [r for r in _screen_rows if r["Etiket"].startswith("🟡")]
-    elif _filter_pick.startswith("💣"):
-        _filtered = [r for r in _screen_rows if r["Etiket"].startswith("💣")]
-    elif _filter_pick.startswith("🔴"):
-        _filtered = [r for r in _screen_rows if r["Etiket"].startswith(("🔴", "⚪"))]
-    else:
-        _filtered = list(_screen_rows)
-
-    for r in _filtered:
-        if r["Etiket"].startswith("⚪"):
-            for c in [c for c in r if c.endswith("%")]:
-                r[c] = None
-    _filtered.sort(key=lambda r: -(r[_sort_key] or 0))
-
-    if _filtered:
-        _df = pd.DataFrame([{k: v for k, v in r.items() if k != "_mid"} for r in _filtered])
-        st.dataframe(_df, use_container_width=True, hide_index=True)
-        st.caption(f"{len(_filtered)}/{len(_screen_rows)} maç gösteriliyor. "
-                   "Bu tablo istatistiksel bir tarama aracıdır, kesinlik iddia etmez — "
-                   "her maçın altındaki tam analiz için aşağıdaki listeden ilgili maçı aç.")
-    else:
-        st.info("Bu filtreye uyan maç yok.")
-
-    st.divider()
 
 # ══════════════════════════════════════════════════════════════════
 # OTOMATİK KUPONLAR — Sürpriz Sistem, Banko ve 6+ Gol
@@ -8866,22 +8637,41 @@ def _coupon_pool(mdata, only_upcoming=True, include_partial=False):
     return pool
 
 
-_TYPICAL_PCT = {"İY 2-1": 2.0, "İY 1-2": 1.5, "İY 2-2": 1.0, "İY/MS 1/2": 2.0, "İY/MS 2/1": 2.5, "MS 3-3": 1.5}
+_SURPRISE_GROUPS = {
+    "⏱️ İlk yarı skoru": ("İY 2-1", "İY 1-2", "İY 2-2"),
+    "🔄 İY/MS dönüş": ("İY/MS 2/1", "İY/MS 1/2"),
+    "🎯 Maç skoru": ("MS",),
+}
 
 
-def build_surprise_coupon(pool, periods, min_pct=1.0, max_matches=SURPRISE_MAX_MATCHES):
-    """Her maçtan, o senaryonun tipik sıklığına göre en güçlü sürprizi alır."""
-    picks = []
-    strength = lambda c: c["pct"] / _TYPICAL_PCT.get(c["label"], 5.0)
+def rank_surprises(pool, high_scoring=False):
+    """Her sürpriz türü için maçları modelin olasılığına göre kendi içinde sıralar.
+    Maç skorunda her maçın en olası skoru (istenirse 4+ gollü skoru) alınır."""
+    out = {code: [] for codes in _SURPRISE_GROUPS.values() for code in codes}
     for name, _home, _away, d in pool:
-        scenarios = build_surprise_scenarios(
-            d.get("top_ms", []), d.get("top_ht", []), d.get("stats", {}), limit=None)
-        valid = [c for c in scenarios if c["period"] in periods and c["pct"] >= min_pct]
-        if valid:
-            best = max(valid, key=strength)
-            picks.append({"match": name, "pick": best["label"], "pct": float(best["pct"]), "s": strength(best)})
-    picks.sort(key=lambda p: -p["s"])
-    return picks[:max_matches]
+        combos = dict(d.get("stats", {}).get("combos", []))
+        for h, a in ((2, 1), (1, 2), (2, 2)):
+            out[f"İY {h}-{a}"].append((score_probability(d.get("top_ht", []), h, a), name, f"İY {h}-{a}"))
+        for code in ("2/1", "1/2"):
+            out[f"İY/MS {code}"].append((float(combos.get(code, 0) or 0), name, f"İY/MS {code}"))
+        scores = [(float(p), h, a) for (h, a), p in d.get("top_ms", []) if not high_scoring or h + a >= 4]
+        if scores:
+            p, h, a = max(scores)
+            out["MS"].append((p, name, f"MS {h}-{a}"))
+    return {code: [{"match": n, "pick": k, "pct": p} for p, n, k in sorted(rows, key=lambda r: -r[0]) if p > 0]
+            for code, rows in out.items()}
+
+
+def build_surprise_coupon(ranked, per_type=1, max_matches=SURPRISE_MAX_MATCHES):
+    """Her türün en yüksek olasılıklı maçını sırayla alır; bir maç kupona bir kez girer."""
+    picks, used = [], set()
+    for _ in range(per_type):
+        for rows in ranked.values():
+            best = next((r for r in rows if r["match"] not in used), None)
+            if best and len(picks) < max_matches:
+                used.add(best["match"])
+                picks.append(best)
+    return picks
 
 
 def build_banko_coupon(pool, size, allow_fill=True, allow_double_chance=True):
@@ -8942,14 +8732,24 @@ def _hit_distribution(pcts):
 
 
 def _coupon_table(picks):
+    """Kuponu okunaklı kart olarak gösterir."""
+    from html import escape
+    info = {f"{d['match']['homeTeam']['name']} — {d['match']['awayTeam']['name']}": d
+            for d in st.session_state.get("mdata", {}).values()}
     rows = []
     for i, p in enumerate(picks, 1):
-        row = {"#": i, "Maç": p["match"], "Seçim": p["pick"], "Olasılık %": round(p["pct"], 2)}
-        if "strong" in p:
-            row["Tür"] = "🟢 Banko" if p["strong"] else "🟡 Model favorisi"
-            row["Oran"] = f"{p['odds']:.2f}" if p.get("odds") else "—"
-        rows.append(row)
-    st.dataframe(pd.DataFrame(rows), use_container_width=True, hide_index=True)
+        d = info.get(p["match"], {})
+        side = [f"oran {p['odds']:.2f}"] if p.get("odds") else []
+        if p.get("ev") is not None:
+            side.append(f"değer %{p['ev']:+.0f}")
+        if p.get("strong"):
+            side.append("🟢 banko")
+        rows.append(
+            f'<div class="cp-row"><div><div class="cp-match">{i}. {escape(p["match"])}</div>'
+            f'<div class="cp-meta">{_when_text(d.get("match") or {})} · {escape(str(d.get("league_name", "")))}</div>'
+            f'<div class="cp-pick">{escape(_iddaa_market(p["pick"]))}</div></div>'
+            f'<div><div class="cp-pct">%{p["pct"]:.1f}</div><div class="cp-side">{" · ".join(side)}</div></div></div>')
+    st.markdown('<div class="cp-card">' + "".join(rows) + "</div>", unsafe_allow_html=True)
 
 
 def _coupon_text(title, picks):
@@ -9049,16 +8849,7 @@ def build_kg_surprise_coupon(pool, mode, selected, size):
 
 
 def _kg_coupon_table(picks):
-    rows = []
-    for i, p in enumerate(picks, 1):
-        rows.append({
-            "#": i, "Maç": p["match"], "Seçim": p["pick"], "Model %": f"{p['pct']:.2f}",
-            "Oran": f"{p['odds']:.2f}" if p["odds"] else "Oran bulunamadı",
-            "Piyasa %": f"{p['market_pct']:.2f}" if p["market_pct"] is not None else "—",
-            "EV %": f"{p['ev']:+.2f}" if p["ev"] is not None else "—",
-            "Güven / Risk": p["conf"],
-        })
-    st.dataframe(pd.DataFrame(rows), use_container_width=True, hide_index=True)
+    _coupon_table(picks)
     if picks and all(p["odds"] for p in picks):
         st.caption(f"Toplam oran (gerçek oranların çarpımı): {math.prod(p['odds'] for p in picks):.2f}")
     elif picks:
@@ -9111,7 +8902,7 @@ def render_play_panel(name, picks, mdata):
         return
     info = {f"{d['match']['homeTeam']['name']} — {d['match']['awayTeam']['name']}": d for d in mdata.values()}
     key = "play_" + hashlib.md5((name + "|".join(p["match"] + p["pick"] for p in picks)).encode()).hexdigest()[:12]
-    with st.expander(f"🎫 Bu kuponu iddaa'da oyna ({len(picks)} maç)"):
+    with st.expander(f"📋 Kopyala, oranları kontrol et, iddaa.com'da kendin oyna ({len(picks)} maç)"):
         lines = []
         for i, p in enumerate(picks, 1):
             d = info.get(p["match"], {})
@@ -9162,7 +8953,6 @@ def coupon_summary(rows):
 
 
 def render_coupon_tracker():
-    st.markdown("### 📒 Oynadığım kuponlar")
     rows = st.session_state.setdefault("played_coupons", [])
     limit = st.number_input("Günlük bütçem (TL)", min_value=0.0, value=200.0, step=50.0, key="cp_budget")
     today = sum(float(r["Bedel"]) for r in rows if r["Tarih"] == time.strftime("%Y-%m-%d"))
@@ -9203,9 +8993,9 @@ def render_coupon_tracker():
 
 
 def render_coupon_section(mdata):
-    st.markdown("### 🧾 Otomatik Kuponlar")
-    only_upcoming = st.checkbox("Sadece başlamamış maçları al", value=True, key="cp_upcoming")
-    partial = st.checkbox("🔴 Düşük verili maçları da al", value=False, key="cp_partial")
+    _o1, _o2 = st.columns(2)
+    only_upcoming = _o1.checkbox("Sadece başlamamış maçlar", value=True, key="cp_upcoming")
+    partial = _o2.checkbox("Düşük verili maçları da al", value=False, key="cp_partial")
     pool = _coupon_pool(mdata, only_upcoming, partial)
     _all = list(mdata.values())
     _open = [d for d in _all if _coupon_is_upcoming(d.get("match", {}))]
@@ -9230,29 +9020,40 @@ def render_coupon_section(mdata):
         return
     st.caption(f"Kupona uygun maç sayısı: {len(pool)}")
     tab_b, tab_n, tab_s, tab_6, tab_k = st.tabs(
-        ["🟢 Banko", "🟡 Normal", "💣 Sürpriz Sistem", "🔥 6+ Gol", "🎲 KG Sürpriz Kuponu"])
+        ["🟢 Banko", "🟡 Normal", "💣 Sürpriz", "🔥 6+ Gol", "🎲 KG Sürpriz"])
     texts = []
 
     with tab_s:
-        chosen = st.multiselect("Sürpriz türleri", list(_SURPRISE_TYPES),
-                                default=list(_SURPRISE_TYPES)[:2], key="cp_types")
-        min_s = st.slider("En düşük olasılık %", 0.5, 6.0, 1.0, 0.5, key="cp_min")
-        picks = build_surprise_coupon(pool, {_SURPRISE_TYPES[c] for c in chosen}, min_s)
+        c1, c2, c3 = st.columns([2, 1, 1], vertical_alignment="bottom")
+        groups = c1.multiselect("Sürpriz türleri", list(_SURPRISE_GROUPS), default=list(_SURPRISE_GROUPS), key="cp_types")
+        per_type = c2.number_input("Her türden kaç maç", 1, 4, 1, key="cp_per_type")
+        high = c3.toggle("Skorlar 4+ gollü olsun", value=False, key="cp_high")
+        codes = [c for g in groups for c in _SURPRISE_GROUPS[g]]
+        ranked = {c: rows for c, rows in rank_surprises(pool, high).items() if c in codes}
+        picks = build_surprise_coupon(ranked, int(per_type))
         if not picks:
-            st.info(f"%{min_s} ve üzeri sürpriz seçim bulunamadı.")
+            st.info("En az bir sürpriz türü seç.")
         else:
-            st.markdown(f"**{len(picks)} maç** · her maçta en yüksek yüzdeli sürpriz "
-                        f"(en az %{min_s}, en fazla {SURPRISE_MAX_MATCHES} maç)")
+            st.markdown("**Karışık sürpriz kuponu** — her türün en yüksek olasılıklı maçı")
             _coupon_table(picks)
+            with st.expander("Her türün ilk 5 maçı"):
+                for g in groups:
+                    st.markdown(f"**{g}**")
+                    for col, c in zip(st.columns(3), _SURPRISE_GROUPS[g]):
+                        with col:
+                            st.caption("En olası skorlar" if c == "MS" else _iddaa_market(c))
+                            st.dataframe(pd.DataFrame([{"Maç": r["match"], "%": round(r["pct"], 1),
+                                                        **({"Skor": r["pick"][3:]} if c == "MS" else {})} for r in ranked[c][:5]]),
+                                         hide_index=True, use_container_width=True)
             texts.append(_coupon_text("SÜRPRİZ SİSTEM KUPONU", picks))
             n = len(picks)
             if n < 2:
                 st.warning("Sistem kuponu için en az 2 uygun maç gerekiyor.")
             else:
                 options = list(range(2, n + 1))
-                default = [k for k in (2, 3) if k <= n]
+                default = [2]
                 # Maç sayısı değişince eski sistem seçimi geçersiz kalmasın
-                systems = st.multiselect("Sistem (kaçlı kombinasyonlar)", options,
+                systems = st.multiselect("Sistem (kaçlı kombinasyon)", options,
                                          default=default, key=f"cp_system_{n}")
                 stake = st.number_input("Kolon bedeli (TL)", min_value=1.0, value=10.0,
                                         step=1.0, key="cp_stake")
@@ -9267,11 +9068,16 @@ def render_coupon_section(mdata):
                     c3.metric("En az 1 kolon tutma", f"%{chance:.2f}")
                     texts[-1] += (f"\nSistem: {', '.join(map(str, systems))} | "
                                   f"Kolon: {columns} | Bedel: {columns * stake:.0f} TL")
-                    st.caption("iddaa'da oynarken Sistem bölümünden yukarıdaki kombinasyonları seç. Aşağıdaki hesap tek kolon içindir.")
                     st.caption("Bir kolonun tutması kâr ettiğiniz anlamına gelmez; "
                                "kazanç oranlara bağlıdır. Olasılıklar maçlar bağımsız sayılarak hesaplanır.")
 
-        render_play_panel("SÜRPRİZ KUPONU", picks[:3], mdata)
+        if picks:
+            names = st.multiselect("Tek kolon oynanacak maçlar", [p["match"] for p in picks],
+                                   default=[p["match"] for p in picks][:2], key=f"cp_single_{len(picks)}_{picks[0]['match']}")
+            single = [p for p in picks if p["match"] in names]
+            if single:
+                _combined_caption(single)
+            render_play_panel("SÜRPRİZ KUPONU", single, mdata)
 
     with tab_b:
         size = st.number_input("Banko kuponunda kaç maç olsun?", min_value=2,
@@ -9349,136 +9155,351 @@ def render_coupon_section(mdata):
                            file_name="kuponlar.txt", key="cp_download")
 
 
-if st.session_state.matches and st.session_state.mdata:
-    render_coupon_section(st.session_state.mdata)
+# ══════════════════════════════════════════════════════════════════
+# ANA EKRAN — sekmeler
+# ══════════════════════════════════════════════════════════════════
+def _when_text(match):
+    when = _match_datetime(match.get("utcDate"))
+    return when.strftime("%d.%m %H:%M") if when else ""
+
+
+def stat_grid(items):
+    st.markdown('<div class="st-grid">' + "".join(
+        f'<div class="st-box"><div>{label}</div><b>{value}</b></div>' for label, value in items) + "</div>",
+        unsafe_allow_html=True)
+
+
+def render_match_summary(d):
+    """Seçili maçın tek bakışta özeti."""
+    st_, m = d["stats"], d["match"]
+    st.markdown(f"#### {m['homeTeam']['name']} — {m['awayTeam']['name']}")
+    st.caption(f"{_when_text(m)} · {d.get('league_name', '')} · Veri: {d.get('veri', '')}")
+    combos = dict(st_.get("combos", []))
+    ht = lambda h, a: score_probability(d.get("top_ht", []), h, a)
+    best = d["top_ms"][0] if d.get("top_ms") else ((0, 0), 0)
+    groups = (
+        (("Maç sonucu 1", st_.get("p1", 0)), ("Beraberlik X", st_.get("px", 0)), ("Maç sonucu 2", st_.get("p2", 0)),
+         ("2,5 Üst", st_.get("u25", 0)), ("Karşılıklı gol", st_.get("kg", 0)), (f"En olası skor {best[0][0]}-{best[0][1]}", best[1])),
+        (("İlk yarı 2-1", ht(2, 1)), ("İlk yarı 1-2", ht(1, 2)), ("İlk yarı 2-2", ht(2, 2)),
+         ("Dönüş 2/1", combos.get("2/1", 0)), ("Dönüş 1/2", combos.get("1/2", 0)), ("6+ gol", st_.get("u6", 0))),
+    )
+    for group in groups:
+        stat_grid([(label, f"%{float(value or 0):.1f}") for label, value in group])
+
+
+_has_data = bool(st.session_state.matches and st.session_state.mdata)
+if _has_data:
+    _vals = list(st.session_state.mdata.values())
+    _scope = st.session_state.get("_fetched_scope")
+    if _scope and _scope != (str(sel_date), sel_label):
+        st.info("Tarih veya lig değişti. Yeni sonuçlar için **Maçları Çek**'e bas.")
+    stat_grid([
+        ("Maç", len(_vals)),
+        ("Lig", len({(d.get("league_country"), d.get("league_name")) for d in _vals})),
+        ("Takım verisi tam", sum(not d.get("form_partial") and not d.get("form_missing") for d in _vals)),
+        ("Gerçek oranlı", sum(bool(d.get("raw_odds")) for d in _vals)),
+    ])
+
+tab_coupon, tab_scan, tab_match, tab_track, tab_test = st.tabs(
+    ["🧾 Kuponlar", "📊 Maç tarama", "⚽ Maç detayı", "📒 Takip", "📈 Geçmiş testi"])
+_START_HINT = "Yukarıdan tarih ve lig seçip **🔍 Maçları Çek** düğmesine bas."
+
+with tab_coupon:
+    if _has_data:
+        render_coupon_section(st.session_state.mdata)
+    else:
+        st.info(_START_HINT)
+
+with tab_scan:
+    if not _has_data:
+        st.info(_START_HINT)
+    else:
+        st.caption("Sütun başlığına tıklayarak sıralayabilirsin. Yüzdeler modelin hesapladığı olasılıklardır.")
+        _screen_rows = []
+        for _mid, _d in st.session_state.mdata.items():
+            _m = _d["match"]
+            _hn = _m["homeTeam"]["name"]; _an = _m["awayTeam"]["name"]
+            _stats = _d.get("stats", {})
+            _top_ht = _d.get("top_ht", [])
+            _ht21 = _ht_score_pct(_top_ht, 2, 1)
+            _ht12 = _ht_score_pct(_top_ht, 1, 2)
+            _ht22 = _ht_score_pct(_top_ht, 2, 2)
+            _ms33 = score_probability(_d.get("top_ms", []), 3, 3)
+            _rev21 = _stats.get("rev21", 0)
+            _rev12 = _stats.get("rev12", 0)
+            try:
+                _ranked = build_confidence_ranked_picks(
+                    _stats, _d.get("odds_analysis"), _d.get("hf", {}), _d.get("af", {}),
+                    _d.get("h2h", {}), _hn, _an, pattern_data=_d.get("pattern_data")
+                )
+            except Exception:
+                _ranked = []
+            _top_pick = next((p for p in _ranked if p.get("label") == "GÜÇLÜ"), None)
+            _variance_score = max(_ht21, _ht12, _ht22, _rev21, _rev12, _ms33)
+            _surprise_candidates = build_surprise_scenarios(_d.get("top_ms", []), _top_ht, _stats)
+            _etiket = classify_scan_bucket(
+                bool(not _d.get("form_missing") and _stats.get("model_available", False)),
+                bool(_top_pick), _variance_score, threshold=5.0
+            )
+            if _d.get("form_partial"):
+                _etiket = "🔴 DÜŞÜK VERİ"
+            _screen_rows.append({
+                "Saat": _when_text(_m),
+                "Lig": f"{_TR_COUNTRY.get(_d.get('league_country'), _d.get('league_country', ''))} · {_d.get('league_name', '')}",
+                "Maç": f"{_hn} — {_an}",
+                "İY 2-1 %": _ht21, "İY 1-2 %": _ht12, "İY 2-2 %": _ht22,
+                "En olası skor": ("%d-%d (%%%.0f)" % (*_d["top_ms"][0][0], _d["top_ms"][0][1]) if _d.get("top_ms") else "—"),
+                "MS 3-3 %": round(_ms33, 3),
+                "Dönüş 2/1 %": _rev21, "Dönüş 1/2 %": _rev12,
+                "En Güçlü Bahis": (f"{_top_pick['market']} (%{_top_pick['pct']:.0f})"
+                                   if _top_pick else "-"),
+                "Etiket": _etiket,
+                "Veri": _d.get("veri", ""),
+                "_mid": _mid,
+            })
+
+        _c1, _c2 = st.columns([2, 1])
+        with _c1:
+            _filter_pick = st.radio(
+                "Filtre",
+                ["Tümü", "🟢 Banko", "🟡 Normal", "💣 Sürpriz", "🔴 Düşük veri"],
+                horizontal=True, key="screen_filter"
+            )
+        with _c2:
+            _sort_key = st.selectbox(
+                "Sırala",
+                ["İY 2-1 %", "İY 1-2 %", "İY 2-2 %", "MS 3-3 %", "Dönüş 2/1 %", "Dönüş 1/2 %"],
+                key="screen_sort"
+            )
+
+        if _filter_pick.startswith("🟢"):
+            _filtered = [r for r in _screen_rows if r["Etiket"].startswith("🟢")]
+        elif _filter_pick.startswith("🟡"):
+            _filtered = [r for r in _screen_rows if r["Etiket"].startswith("🟡")]
+        elif _filter_pick.startswith("💣"):
+            _filtered = [r for r in _screen_rows if r["Etiket"].startswith("💣")]
+        elif _filter_pick.startswith("🔴"):
+            _filtered = [r for r in _screen_rows if r["Etiket"].startswith(("🔴", "⚪"))]
+        else:
+            _filtered = list(_screen_rows)
+
+        for r in _filtered:
+            if r["Etiket"].startswith("⚪"):
+                for c in [c for c in r if c.endswith("%")]:
+                    r[c] = None
+        _filtered.sort(key=lambda r: -(r[_sort_key] or 0))
+
+        if _filtered:
+            _df = pd.DataFrame([{k: v for k, v in r.items() if k != "_mid"} for r in _filtered])
+            st.dataframe(_df, use_container_width=True, hide_index=True, height=min(620, 38 + 35 * len(_df)),
+                         column_config={c: st.column_config.NumberColumn(c.replace(" %", ""), format="%.1f%%")
+                                        for c in _df.columns if c.endswith(" %")})
+            st.caption(f"{len(_filtered)} / {len(_screen_rows)} maç gösteriliyor.")
+        else:
+            st.info("Bu filtreye uyan maç yok.")
+
+
+
+with tab_match:
+    if not _has_data:
+        st.info(_START_HINT)
+    else:
+        _lg = lambda x: st.session_state.mdata.get(x["id"], {}).get("league_name") or "Diğer"
+        _names = list(dict.fromkeys(_lg(x) for x in st.session_state.matches))
+        _f1, _f2 = st.columns([1, 2])
+        _pick = _f1.selectbox("Lig", ["Tümü"] + _names, key="list_league")
+        _shown = [x for x in st.session_state.matches if _pick in ("Tümü", _lg(x))]
+        _idx = _f2.selectbox("Maç", range(len(_shown)), key=f"list_match_{_pick}",
+                             format_func=lambda i: f"{_when_text(_shown[i])}  {_shown[i]['homeTeam']['name']} — {_shown[i]['awayTeam']['name']}")
+        _sel = st.session_state.mdata.get(_shown[_idx]["id"], {})
+        if _sel.get("stats", {}).get("model_available"):
+            render_match_summary(_sel)
+        for m in [_shown[_idx]]:
+            mid=m["id"]
+            hn=m["homeTeam"]["name"]
+            an=m["awayTeam"]["name"]
+            _dt_tr=_match_datetime(m.get("utcDate"))
+            utc=_dt_tr.strftime("%Y-%m-%d %H:%M") if _dt_tr else ""
+            done=mid in st.session_state.analyses
+            d=st.session_state.mdata.get(mid,{})
+            _odds_chip = ""
+            _d_oa = st.session_state.mdata.get(mid,{}).get("odds_analysis")
+            if _d_oa:
+                _src = _d_oa.get("_source","")
+                _prov = odds_provenance(_src)
+                _chip_color = "#3ecf7a" if _prov["is_real"] else "#f5a623"
+                _src_label = _src if _prov["is_real"] else "TAHMİN — gerçek oran yok"
+                _odds_chip = (f' · {_prov["icon"]} '
+                              f'<span style="color:{_chip_color}">1:{_d_oa["o1"]} X:{_d_oa["ox"]} 2:{_d_oa["o2"]}</span> '
+                              f'<span style="color:#9ab2c8;font-size:.7em">({_src_label})</span>')
+            with st.expander("Ayrıntılı analiz", expanded=True):
+                if d:
+                    if d.get("form_missing"):
+                        st.error("🚫 Form verisi eksik olduğu için skor olasılığı ve bahis sınıflandırması hesaplanmadı. Sabit xG / varsayılan skor kullanılmadı. API kotasını, takım formu kaynağını veya tarih seçimini kontrol et.")
+                        if d.get("raw_odds"):
+                            _ro = d["raw_odds"]
+                            st.caption(f"Modelden bağımsız ham oran verisi: 1={_ro.get('o1', '—')} · X={_ro.get('ox', '—')} · 2={_ro.get('o2', '—')} · Kaynak={_ro.get('source', 'belirtilmemiş')}")
+                    if d.get("form_partial"):
+                        st.warning("🔴 Bu maçta takımlardan en az birinin formu bulunamadı; olasılıklar lig ortalamasıyla tamamlandı. Güvenilirliği düşüktür.")
+                    if d.get("league_name"):
+                        _dq = d.get("data_quality")
+                        _dq_txt = f" &nbsp;·&nbsp; 📊 Veri Kalitesi %{_dq:.0f}" if _dq is not None else ""
+                        st.caption(f"🏆 {d['league_name']}  ·  🌍 {d.get('league_country','')}  "
+                                   f"·  📅 Sezon {d.get('league_season','?')}{_dq_txt}")
+                    hxg = d.get("hxg",0)
+                    axg = d.get("axg",0)
+                    hf  = d.get("hf",{})
+                    af  = d.get("af",{})
+                    h2  = d.get("h2h",{})
+                    oa  = d.get("odds_analysis")
+                    pd_ = d.get("pattern_data")
+
+                    if oa:
+                        _src      = oa.get("_source","")
+                        _prov_e   = odds_provenance(_src)
+                        _is_est   = not _prov_e["is_real"]
+                        _src_icon = _prov_e["icon"]
+                        _warn_txt = ' <span style="color:#f5a623;font-weight:700">⚠️ Gerçek oran yok — bu oranlar model tahminidir</span>' if _is_est else ''
+                        odds_txt = (f' &nbsp;·&nbsp; <b style="color:#f5a623">1:{oa["o1"]} X:{oa["ox"]} 2:{oa["o2"]}</b>'
+                                    f' <span style="color:#9ab2c8;font-size:.85em">({_src_icon})</span>{_warn_txt}')
+                    else:
+                        odds_txt = ' &nbsp;·&nbsp; <span style="color:#9ab2c8">Oran çekilemedi</span>'
+                    st.markdown(
+                        f'<div style="font-size:.75rem;color:#9ab2c8;padding:6px 0;border-bottom:1px solid #1c2e44;margin-bottom:8px">'
+                        f'xG: <b style="color:#4c9eff">{hxg if hxg is not None else "Veri yok"}</b>–<b style="color:#ff7070">{axg if axg is not None else "Veri yok"}</b>'
+                        f' &nbsp;·&nbsp; {hn}: <b style="color:#a8c4d8">{hf.get("form_str","?") if hf else "?"}</b>'
+                        f' &nbsp;·&nbsp; {an}: <b style="color:#a8c4d8">{af.get("form_str","?") if af else "?"}</b>'
+                        f' &nbsp;·&nbsp; H2H: {h2.get("hw",0)}G-{h2.get("dr",0)}B-{h2.get("aw",0)}M'
+                        f'{odds_txt}</div>', unsafe_allow_html=True)
+
+                    if oa:
+                        render_odds_panel(oa, hn, an, d.get("stats",{}))
+
+                    if pd_ and oa:
+                        render_pattern_panel(pd_, oa.get("o1",0), oa.get("ox",0), oa.get("o2",0), hn, an,
+                                             odds_source=oa.get("_source","football-data.co.uk"))
+                    elif not oa:
+                        st.info("💡 Oran verisi bulunamadı. Lig fixtures.csv'de bu maç yoksa sonraki hafta güncellenir.")
+
+                    render_special_market_panel(d.get("score_model"), d.get("special_odds"))
+                    render_btts_panel(d.get("stats", {}), d.get("btts_odds"), d.get("hf", {}), d.get("af", {}),
+                                      d.get("h2h", {}), d.get("pattern_data"))
+
+                    if d.get("form_missing") or not d.get("stats", {}).get("model_available", False):
+                        st.info("Bu maç için BANKO / NORMAL / SÜRPRİZ ve skor tablosu kapalı: gerçek form verisi gelmeden tahmin üretilmez.")
+                    elif not done:
+                        if st.button("🤖 Analiz Et", key=f"btn_{mid}", type="primary"):
+                            with st.spinner(f"🦙 Groq: {hn}–{an}..."):
+                                st.session_state.analyses[mid] = groq_call(d["prompt"])
+                            st.rerun()
+                    else:
+                        try:
+                            render_vs_ui(
+                                d["match"],d["hf"],d["af"],d["h2h"],
+                                d["hxg"],d["axg"],d["h_htxg"],d["a_htxg"],
+                                d["stats"],d["top_ms"],d["top_ht"],
+                                d["h_stand"],d["a_stand"],d["h_sc"],d["a_sc"],
+                                st.session_state.analyses[mid],
+                                odds_analysis=oa,
+                                pattern_data=pd_,
+                            )
+                        except Exception as _e:
+                            st.error(f"UI render hatası: {_e}")
+                            st.markdown(
+                                f'<div style="background:#060d1c;border:1px solid #1a2e4a;border-radius:10px;'
+                                f'padding:1.2rem;font-size:.83rem;color:#c0cfe0;white-space:pre-wrap;'
+                                f'max-height:600px;overflow-y:auto;font-family:monospace">'
+                                f'{st.session_state.analyses[mid]}</div>',
+                                unsafe_allow_html=True
+                            )
+
+        if GROQ_KEY and not _GROQ_KEY_IS_ORG_ID:
+            all_btn = st.button("🤖 Bütün maçlara AI analizi yaz (uzun sürer)", key="all_ai")
+            if all_btn:
+                if not st.session_state.mdata:
+                    st.warning("Önce Maçları Çek!")
+                else:
+                    items=list(st.session_state.mdata.items())
+                    bar2=st.progress(0)
+                    for i,(mid,d) in enumerate(items):
+                        hn=d["match"]["homeTeam"]["name"]
+                        an=d["match"]["awayTeam"]["name"]
+                        bar2.progress(i/len(items),text=f"({i+1}/{len(items)}) {hn}–{an}")
+                        if d.get("form_missing") or not d.get("prompt"):
+                            st.info(f"{hn}–{an}: veri yetersiz, model tahmini atlandı.")
+                            continue
+                        result = groq_call(d["prompt"])
+                        st.session_state.analyses[mid] = result
+                        if i < len(items) - 1:
+                            time.sleep(8)
+                    bar2.progress(1.0)
+                    time.sleep(0.3)
+                    bar2.empty()
+                    st.success("✅ Tümü tamamlandı!")
+
+
+with tab_track:
+    render_coupon_tracker()
+
+with tab_test:
+    st.markdown("#### Model geçmişte ne kadar tuttu?")
+    st.caption("Tahminler sadece maç tarihinden önceki sonuçlarla üretilir. Böylece gelecek sonuçları geçmiş tahminlere sızdırmayan kronolojik test yapılır.")
+    auto_col, info_col = st.columns([1, 1.5])
+    with auto_col:
+        _auto_couk = (_CSV_HT.get((sel_league_obj or {}).get("curated_key"))
+                      or (FD_ORG_TO_COUK.get(sel_code) if sel_code else None))
+        _auto_btn = st.button(
+            f"📥 Seçili ligde son {n_seasons} sezonu indir ve test et",
+            key="walk_forward_auto_history",
+            use_container_width=True,
+            disabled=not bool(_auto_couk),
+        )
+    with info_col:
+        if _auto_couk:
+            st.caption(f"Kaynak: football-data.co.uk · lig kodu {_auto_couk}. İndirme yalnızca düğmeye basınca yapılır.")
+        else:
+            st.caption("Otomatik tarihsel test için football-data.co.uk tarafından desteklenen bir lig seçin veya aşağıya CSV yükleyin.")
+    if _auto_btn and _auto_couk:
+        try:
+            with st.spinner(f"{sel_label} için {n_seasons} sezon geçmiş verisi alınıyor ve kronolojik test çalıştırılıyor..."):
+                _historical_rows = fetch_all_seasons(_auto_couk, n_seasons)
+                if _historical_rows:
+                    _historical_result = walk_forward_backtest(pd.DataFrame(_historical_rows))
+                    st.session_state["walk_forward_auto_history_result"] = {
+                        "signature": (_auto_couk, n_seasons), "result": _historical_result,
+                        "league": sel_label, "seasons": n_seasons,
+                    }
+                else:
+                    st.session_state["walk_forward_auto_history_result"] = {
+                        "signature": (_auto_couk, n_seasons),
+                        "result": {"error": "Geçmiş kaynak veri alınamadı. Ağ, kaynak veya lig kodunu kontrol edin."},
+                        "league": sel_label, "seasons": n_seasons,
+                    }
+        except Exception as _auto_bt_exc:
+            st.session_state["walk_forward_auto_history_result"] = {
+                "signature": (_auto_couk, n_seasons),
+                "result": {"error": f"Otomatik geçmiş test başarısız: {_auto_bt_exc}"},
+                "league": sel_label, "seasons": n_seasons,
+            }
+    _auto_state = st.session_state.get("walk_forward_auto_history_result")
+    if _auto_state and _auto_state.get("signature") == (_auto_couk, n_seasons):
+        _render_walk_forward_result(
+            _auto_state.get("result", {}),
+            f"Otomatik tarihsel test · {_auto_state.get('league')} · {_auto_state.get('seasons')} sezon",
+        )
     st.divider()
+    st.caption("Alternatif: football-data.co.uk biçimindeki CSV dosyanızı yükleyin. Tarih, takım ve skor sütunları zorunludur; B365H/B365D/B365A benzeri oran sütunları varsa ROI ayrıca ölçülür.")
+    backtest_file = st.file_uploader("Geçmiş maç CSV", type=["csv"], key="walk_forward_backtest_csv")
+    if backtest_file is not None:
+        try:
+            _bt_df = pd.read_csv(backtest_file)
+            if len(_bt_df.columns) <= 1:
+                backtest_file.seek(0)
+                _bt_df = pd.read_csv(backtest_file, sep=";")
+            with st.spinner("Geçmiş maçlar kronolojik olarak test ediliyor..."):
+                _bt = walk_forward_backtest(_bt_df)
+            _render_walk_forward_result(_bt, "Yüklenen CSV test sonucu")
+        except Exception as _bt_exc:
+            st.error(f"CSV okunamadı veya test başarısız: {_bt_exc}")
 
-render_coupon_tracker()
-st.divider()
 
-# ══════════════════════════════════════════════════════════════════
-# MAÇ LİSTESİ
-# ══════════════════════════════════════════════════════════════════
-if st.session_state.matches:
-    st.markdown(f"### ⚽ {len(st.session_state.matches)} Maç · {sel_date.strftime('%d.%m.%Y')}")
-    _lg = lambda x: st.session_state.mdata.get(x["id"], {}).get("league_name") or "Diğer"
-    _names = list(dict.fromkeys(_lg(x) for x in st.session_state.matches))
-    _pick = st.selectbox("Lig filtresi", ["Tümü"] + _names, key="list_league")
-    _shown = [x for x in st.session_state.matches if _pick in ("Tümü", _lg(x))]
-    _pages = max(1, math.ceil(len(_shown) / 40))
-    _page = st.number_input(f"Sayfa (toplam {_pages})", 1, _pages, 1, key=f"page_{_pick}_{_pages}")
-    for m in _shown[(_page - 1) * 40:_page * 40]:
-        mid=m["id"]
-        hn=m["homeTeam"]["name"]
-        an=m["awayTeam"]["name"]
-        _dt_tr=_match_datetime(m.get("utcDate"))
-        utc=_dt_tr.strftime("%Y-%m-%d %H:%M") if _dt_tr else ""
-        done=mid in st.session_state.analyses
-        d=st.session_state.mdata.get(mid,{})
-        _odds_chip = ""
-        _d_oa = st.session_state.mdata.get(mid,{}).get("odds_analysis")
-        if _d_oa:
-            _src = _d_oa.get("_source","")
-            _prov = odds_provenance(_src)
-            _chip_color = "#3ecf7a" if _prov["is_real"] else "#f5a623"
-            _src_label = _src if _prov["is_real"] else "TAHMİN — gerçek oran yok"
-            _odds_chip = (f' · {_prov["icon"]} '
-                          f'<span style="color:{_chip_color}">1:{_d_oa["o1"]} X:{_d_oa["ox"]} 2:{_d_oa["o2"]}</span> '
-                          f'<span style="color:#4a6880;font-size:.7em">({_src_label})</span>')
-        with st.expander(f"{'✅' if done else '🔴'}  {hn}  vs  {an}  ·  {utc[11:16]}"):
-            if d:
-                if d.get("form_missing"):
-                    st.error("🚫 Form verisi eksik olduğu için skor olasılığı ve bahis sınıflandırması hesaplanmadı. Sabit xG / varsayılan skor kullanılmadı. API kotasını, takım formu kaynağını veya tarih seçimini kontrol et.")
-                    if d.get("raw_odds"):
-                        _ro = d["raw_odds"]
-                        st.caption(f"Modelden bağımsız ham oran verisi: 1={_ro.get('o1', '—')} · X={_ro.get('ox', '—')} · 2={_ro.get('o2', '—')} · Kaynak={_ro.get('source', 'belirtilmemiş')}")
-                if d.get("form_partial"):
-                    st.warning("🔴 Bu maçta takımlardan en az birinin formu bulunamadı; olasılıklar lig ortalamasıyla tamamlandı. Güvenilirliği düşüktür.")
-                if d.get("league_name"):
-                    _dq = d.get("data_quality")
-                    _dq_txt = f" &nbsp;·&nbsp; 📊 Veri Kalitesi %{_dq:.0f}" if _dq is not None else ""
-                    st.caption(f"🏆 {d['league_name']}  ·  🌍 {d.get('league_country','')}  "
-                               f"·  📅 Sezon {d.get('league_season','?')}{_dq_txt}")
-                hxg = d.get("hxg",0)
-                axg = d.get("axg",0)
-                hf  = d.get("hf",{})
-                af  = d.get("af",{})
-                h2  = d.get("h2h",{})
-                oa  = d.get("odds_analysis")
-                pd_ = d.get("pattern_data")
-
-                if oa:
-                    _src      = oa.get("_source","")
-                    _prov_e   = odds_provenance(_src)
-                    _is_est   = not _prov_e["is_real"]
-                    _src_icon = _prov_e["icon"]
-                    _warn_txt = ' <span style="color:#f5a623;font-weight:700">⚠️ Gerçek oran yok — bu oranlar model tahminidir</span>' if _is_est else ''
-                    odds_txt = (f' &nbsp;·&nbsp; <b style="color:#f5a623">1:{oa["o1"]} X:{oa["ox"]} 2:{oa["o2"]}</b>'
-                                f' <span style="color:#4a6880;font-size:.85em">({_src_icon})</span>{_warn_txt}')
-                else:
-                    odds_txt = ' &nbsp;·&nbsp; <span style="color:#4a6880">Oran çekilemedi</span>'
-                st.markdown(
-                    f'<div style="font-size:.75rem;color:#4a6880;padding:6px 0;border-bottom:1px solid #1c2e44;margin-bottom:8px">'
-                    f'xG: <b style="color:#4c9eff">{hxg if hxg is not None else "Veri yok"}</b>–<b style="color:#ff7070">{axg if axg is not None else "Veri yok"}</b>'
-                    f' &nbsp;·&nbsp; {hn}: <b style="color:#a8c4d8">{hf.get("form_str","?") if hf else "?"}</b>'
-                    f' &nbsp;·&nbsp; {an}: <b style="color:#a8c4d8">{af.get("form_str","?") if af else "?"}</b>'
-                    f' &nbsp;·&nbsp; H2H: {h2.get("hw",0)}G-{h2.get("dr",0)}B-{h2.get("aw",0)}M'
-                    f'{odds_txt}</div>', unsafe_allow_html=True)
-
-                if oa:
-                    render_odds_panel(oa, hn, an, d.get("stats",{}))
-
-                if pd_ and oa:
-                    render_pattern_panel(pd_, oa.get("o1",0), oa.get("ox",0), oa.get("o2",0), hn, an,
-                                         odds_source=oa.get("_source","football-data.co.uk"))
-                elif not oa:
-                    st.info("💡 Oran verisi bulunamadı. Lig fixtures.csv'de bu maç yoksa sonraki hafta güncellenir.")
-
-                render_special_market_panel(d.get("score_model"), d.get("special_odds"))
-                render_btts_panel(d.get("stats", {}), d.get("btts_odds"), d.get("hf", {}), d.get("af", {}),
-                                  d.get("h2h", {}), d.get("pattern_data"))
-
-                if d.get("form_missing") or not d.get("stats", {}).get("model_available", False):
-                    st.info("Bu maç için BANKO / NORMAL / SÜRPRİZ ve skor tablosu kapalı: gerçek form verisi gelmeden tahmin üretilmez.")
-                elif not done:
-                    if st.button("🤖 Analiz Et", key=f"btn_{mid}", type="primary"):
-                        with st.spinner(f"🦙 Groq: {hn}–{an}..."):
-                            st.session_state.analyses[mid] = groq_call(d["prompt"])
-                        st.rerun()
-                else:
-                    try:
-                        render_vs_ui(
-                            d["match"],d["hf"],d["af"],d["h2h"],
-                            d["hxg"],d["axg"],d["h_htxg"],d["a_htxg"],
-                            d["stats"],d["top_ms"],d["top_ht"],
-                            d["h_stand"],d["a_stand"],d["h_sc"],d["a_sc"],
-                            st.session_state.analyses[mid],
-                            odds_analysis=oa,
-                            pattern_data=pd_,
-                        )
-                    except Exception as _e:
-                        st.error(f"UI render hatası: {_e}")
-                        st.markdown(
-                            f'<div style="background:#060d1c;border:1px solid #1a2e4a;border-radius:10px;'
-                            f'padding:1.2rem;font-size:.83rem;color:#c0cfe0;white-space:pre-wrap;'
-                            f'max-height:600px;overflow-y:auto;font-family:monospace">'
-                            f'{st.session_state.analyses[mid]}</div>',
-                            unsafe_allow_html=True
-                        )
-else:
-    st.markdown("""
-<div style="background:#0a1628;border:1px solid #0f2a45;border-radius:14px;padding:1.5rem 1.8rem">
-  <div style="font-size:.7rem;color:#1a3050;font-weight:700;letter-spacing:.12em;
-  text-transform:uppercase;margin-bottom:10px">🚀 BAŞLAMAK İÇİN</div>
-  <div style="font-size:.85rem;color:#3a5570;line-height:2.2">
-    1. Sol sidebar'dan <b style="color:#c0cfe0">Kategori</b> → <b style="color:#c0cfe0">Lig</b> seç<br>
-    2. <b style="color:#c0cfe0">Tarih</b> seç (maçların olduğu bir gün)<br>
-    3. <b style="color:#00e5a0">🔍 Maçları Çek</b> butonuna bas<br>
-    4. Maçı aç → <b style="color:#00e5a0">🤖 Analiz Et</b><br>
-    5. Profesyonel VS karşılaştırma arayüzü açılır
-  </div>
-  <div style="font-size:.68rem;color:#1a3050;margin-top:14px">
-    ✅ API anahtarları Streamlit Secrets / ortam değişkenlerinden okunur
-  </div>
-</div>
-""", unsafe_allow_html=True)
