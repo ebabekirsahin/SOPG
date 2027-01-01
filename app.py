@@ -2960,21 +2960,8 @@ def xg_from_odds(odds):
         over = o / (o + u)
     except (KeyError, TypeError, ValueError, ZeroDivisionError):
         pass
-    grid = [x / 20 for x in range(5, 81)]
-    table = {g: [poi(g, k) for k in range(11)] for g in grid}
-    best = None
-    for h in grid:
-        for a in grid:
-            p, q = table[h], table[a]
-            home = sum(p[i] * sum(q[:i]) for i in range(1, 11))
-            draw = sum(x * y for x, y in zip(p, q))
-            err = (home - target[0]) ** 2 + (draw - target[1]) ** 2 + (1 - home - draw - target[2]) ** 2
-            if over is not None:
-                t = h + a
-                err += (1 - sum(poi(t, k) for k in range(3)) - over) ** 2
-            if best is None or err < best[0]:
-                best = (err, h, a)
-    return best[1], best[2]
+    h, a = market_xg(target[0], target[1], over if over is not None else float("nan"))
+    return float(h[0]), float(a[0])
 
 
 def fallback_xg(team_form, opponent_form, averages, is_home):
@@ -2982,6 +2969,639 @@ def fallback_xg(team_form, opponent_form, averages, is_home):
     base = (averages or (1.45, 1.15))[0 if is_home else 1]
     values = [team_form.get("avg_gf") if team_form else base, opponent_form.get("avg_gc") if opponent_form else base]
     return round(max(0.25, min(4.5, sum(values) / 2)), 3)
+
+
+# ══════════════════════════════════════════════════════════════════
+# GELİŞMİŞ MODEL — takım gücü, oyun durumu, geri dönüş karakteri, kalibrasyon, piyasa
+# Her parça geçmiş maçlarda sınanır; eski modeli geçemeyen parça KULLANILMAZ.
+# ══════════════════════════════════════════════════════════════════
+import numpy as np
+
+_COMBOS = ("1/1", "1/X", "1/2", "X/1", "X/X", "X/2", "2/1", "2/X", "2/2")
+_HT_EVENTS = ((2, 1), (1, 2), (2, 2))
+
+
+def fit_ratings(rows, before, half_life=150.0, prior=5.0):
+    """Rakibin gücünü hesaba katan hücum/savunma puanları (1.00 = lig ortalaması).
+    rows: (gün numarası, ev, deplasman, ev golü, deplasman golü). Yakın maçlar daha ağırdır."""
+    rows = [r for r in rows if r[0] < before]
+    if len(rows) < 60:
+        return None
+    names = sorted({r[1] for r in rows} | {r[2] for r in rows})
+    ix = {n: i for i, n in enumerate(names)}
+    h, a = np.array([ix[r[1]] for r in rows]), np.array([ix[r[2]] for r in rows])
+    gh, ga = np.array([r[3] for r in rows], float), np.array([r[4] for r in rows], float)
+    w = 0.5 ** ((before - np.array([r[0] for r in rows], float)) / half_life)
+    n = len(names)
+    att, dfn = np.ones(n), np.ones(n)
+    add = lambda i, v: np.bincount(i, weights=v, minlength=n)
+    for _ in range(25):
+        mh = (w * gh).sum() / (w * att[h] * dfn[a]).sum()
+        ma = (w * ga).sum() / (w * att[a] * dfn[h]).sum()
+        att = (add(h, w * gh) + add(a, w * ga) + prior) / (add(h, w * mh * dfn[a]) + add(a, w * ma * dfn[h]) + prior)
+        dfn = (add(a, w * gh) + add(h, w * ga) + prior) / (add(a, w * mh * att[h]) + add(h, w * ma * att[a]) + prior)
+    games = np.bincount(h, minlength=n) + np.bincount(a, minlength=n)
+    return {"mh": mh, "ma": ma, "teams": {t: (att[i], dfn[i], int(games[i])) for t, i in ix.items()}}
+
+
+def rating_xg(ratings, home, away):
+    t = (ratings or {}).get("teams", {})
+    if home not in t or away not in t or min(t[home][2], t[away][2]) < 5:
+        return None
+    clip = lambda x: float(min(4.5, max(0.25, x)))
+    return clip(ratings["mh"] * t[home][0] * t[away][1]), clip(ratings["ma"] * t[away][0] * t[home][1])
+
+
+class Comebacks:
+    """İlk yarıyı geride kapatıp kazanan / önde kapatıp kaybeden takımların sayımı."""
+
+    def __init__(self):
+        self.team, self.n, self.turned = {}, 0, 0
+
+    def add(self, home, away, fh, fa, hh, ha):
+        if hh == ha:
+            return
+        lead, trail = (home, away) if hh > ha else (away, home)
+        turned = int((fa > fh) if hh > ha else (fh > fa))
+        self.n += 1
+        self.turned += turned
+        for t, k in ((trail, 0), (lead, 2)):
+            c = self.team.setdefault(t, [0, 0, 0, 0])
+            c[k] += 1
+            c[k + 1] += turned
+
+    def factor(self, trailing, leading):
+        """Geride kalan 'trailing' takımının maçı çevirme eğilimi (1.00 = ortalama, az veride 1'e çekilir)."""
+        if self.n < 50:
+            return 1.0
+        rate = max(self.turned / self.n, 0.02)
+        a, b = self.team.get(trailing, [0] * 4), self.team.get(leading, [0] * 4)
+        return math.sqrt((a[1] + 1.5) / (a[0] * rate + 1.5) * (b[3] + 1.5) / (b[2] * rate + 1.5))
+
+
+def _pmf(lam, n=9):
+    lam = np.asarray(lam, float)[:, None]
+    k = np.arange(n)
+    p = np.exp(-lam) * lam ** k / np.array([math.factorial(int(x)) for x in k])
+    return p / p.sum(1, keepdims=True)
+
+
+def _diff(m):
+    """Skor matrislerinden (N×9×9) gol farkı dağılımı: indeks 8 = fark 0."""
+    return np.stack([np.trace(m, offset=-d, axis1=1, axis2=2) for d in range(-8, 9)], 1)
+
+
+def batch_model(hx, ax, hh, ha, state=None, ht=None, combo=None, c21=1.0, c12=1.0):
+    """compute_joint_score_model'in çok sayıda maç için hızlı eşdeğeri."""
+    m1 = _pmf(hh)[:, :, None] * _pmf(ha)[:, None, :]
+    for (i, j), f in (ht or {}).items():
+        m1[:, i, j] *= f
+    m1 /= m1.sum((1, 2), keepdims=True)
+    d1, out = _diff(m1), {}
+    for s, idx in (("2", range(0, 8)), ("X", (8,)), ("1", range(9, 17))):
+        fh, fa = (state or {}).get(s, (1.0, 1.0))
+        d2 = _diff(_pmf((hx - hh) * fh)[:, :, None] * _pmf((ax - ha) * fa)[:, None, :])
+        cum = np.concatenate([np.zeros((len(d2), 1)), d2.cumsum(1)], 1)
+        win = draw = lose = 0.0
+        for i in idx:
+            z = 16 - i  # ilk yarı farkı (i-8) ile toplamı 0 yapan ikinci yarı farkının indeksi
+            lose, draw, win = lose + d1[:, i] * cum[:, z], draw + d1[:, i] * d2[:, z], win + d1[:, i] * (1 - cum[:, z + 1])
+        out[s + "/1"], out[s + "/X"], out[s + "/2"] = win, draw, lose
+    for k, f, c in (("2/1", (combo or {}).get("2/1", 1.0), c21), ("1/2", (combo or {}).get("1/2", 1.0), c12)):
+        out[k] = out[k] * f * c
+    total = sum(out.values())
+    out = {k: v / total for k, v in out.items()}
+    for e in _HT_EVENTS:
+        out[e] = m1[:, e[0], e[1]]
+    return out
+
+
+_XG_GRID = None
+
+
+def market_xg(p1, px, over=None):
+    """Oran olasılıklarına en uygun gol beklentileri (dizi girdi)."""
+    global _XG_GRID
+    if _XG_GRID is None:
+        g = np.arange(0.25, 4.01, 0.05)
+        h, a = (x.ravel() for x in np.meshgrid(g, g, indexing="ij"))
+        d = _diff(_pmf(h, 9)[:, :, None] * _pmf(a, 9)[:, None, :])
+        t = h + a
+        _XG_GRID = h, a, d[:, 9:].sum(1), d[:, 8], 1 - np.exp(-t) * (1 + t + t * t / 2)
+    h, a, home, draw, ov = _XG_GRID
+    p1, px = np.atleast_1d(p1).astype(float), np.atleast_1d(px).astype(float)
+    over = np.full(len(p1), np.nan) if over is None else np.atleast_1d(over).astype(float)
+    best = np.empty(len(p1), int)
+    for i in range(0, len(p1), 400):
+        q = slice(i, i + 400)
+        err = ((home - p1[q, None]) ** 2 + (draw - px[q, None]) ** 2
+               + ((1 - home - draw) - (1 - p1[q, None] - px[q, None])) ** 2 + np.nan_to_num((ov - over[q, None]) ** 2))
+        best[q] = err.argmin(1)
+    return h[best], a[best]
+
+
+def _training_table(seasons=3):
+    """football-data.co.uk liglerinde her maçı YALNIZCA önceki maçlarla tahmin eder."""
+    import datetime as _dt
+    from collections import defaultdict, deque
+    from concurrent.futures import ThreadPoolExecutor
+    jobs = [(c, s) for c in _CSV_HT.values() for s in SEASON_CODES[:seasons]]
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        loaded = dict(zip(jobs, pool.map(lambda j: fetch_season_csv(*j), jobs)))
+    out = []
+    for code in _CSV_HT.values():
+        rows = []
+        for s in SEASON_CODES[:seasons]:
+            for x in loaded[(code, s)]:
+                d = None
+                for fmt in ("%d/%m/%Y", "%d/%m/%y"):
+                    try:
+                        d = _dt.datetime.strptime(x.get("Date") or "", fmt).date().toordinal()
+                        break
+                    except ValueError:
+                        pass
+                g = [_int_or_none(x.get(k)) for k in ("FTHG", "FTAG", "HTHG", "HTAG")]
+                if d is None or None in g or not x.get("HomeTeam") or not x.get("AwayTeam"):
+                    continue
+                odds = [_safe_float(x.get(k)) for k in ("B365H", "B365D", "B365A", "B365>2.5", "B365<2.5")]
+                rows.append((d, x["HomeTeam"], x["AwayTeam"], *g, odds))
+        rows.sort(key=lambda r: r[0])
+        recent, back = defaultdict(lambda: deque(maxlen=10)), Comebacks()
+        ratings, fitted, pending = None, -99, []
+        for i, (d, h, a, fh, fa, hh, ha, odds) in enumerate(rows):
+            if pending and pending[0][0] < d:  # aynı günün sonuçları birbirine sızmasın
+                for r in pending:
+                    m = _hist_row("", r[1], r[2], *r[3:7], r[1], r[2])
+                    recent[r[1]].appendleft(m)
+                    recent[r[2]].appendleft(m)
+                    back.add(*r[1:7])
+                pending = []
+            if d - fitted >= 14:
+                ratings, fitted = fit_ratings([r[:5] for r in rows[:i]], d), d
+            pending.append(rows[i])
+            if min(len(recent[h]), len(recent[a])) < 5:
+                continue
+            fo, fd = parse_form(list(recent[h]), h), parse_form(list(recent[a]), a)
+            x1, x2, r = calc_xg(fo, fd, True), calc_xg(fd, fo, False), rating_xg(ratings, h, a)
+            if None in (x1, x2, r):
+                continue
+            n = min(fo["ht_n"], fd["ht_n"])
+            inv = [1 / o if o and o > 1 else np.nan for o in odds]
+            s, t = sum(inv[:3]), sum(inv[3:])
+            out.append((d, x1, x2, *r, (fo["ht_avg_gf"] + fd["ht_avg_gc"]) / 2, (fd["ht_avg_gf"] + fo["ht_avg_gc"]) / 2,
+                        min(0.70, n / (n + 6.0)), back.factor(h, a), back.factor(a, h),
+                        inv[0] / s, inv[1] / s, inv[3] / t, fh, fa, hh, ha))
+    return np.array(sorted(out), float)
+
+
+def evaluate_engine(T):
+    """Zaman sırasıyla: ilk %50 öğren, %25 seç, son %25 dürüst karşılaştır."""
+    d, f1, f2, r1, r2, e1, e2, bw, c21, c12, p1, px, ov, fh, fa, hh, ha = T.T
+    N = len(T)
+    A, B, C = np.arange(N) < N * .5, (np.arange(N) >= N * .5) & (np.arange(N) < N * .75), np.arange(N) >= N * .75
+    res = lambda x, y: np.where(x > y, "1", np.where(x < y, "2", "X"))
+    actual = np.char.add(np.char.add(res(hh, ha), "/"), res(fh, fa))
+    final = res(fh, fa)
+
+    def xg(w, market=None, keep=1.0):
+        x, y = f1 * (1 - w) + r1 * w, f2 * (1 - w) + r2 * w
+        if market is not None:
+            x, y = (np.where(np.isnan(m), v, v * keep + m * (1 - keep)) for v, m in ((x, market[0]), (y, market[1])))
+        ht = lambda e, v: np.clip(e * bw + v * HT_GOAL_SHARE * (1 - bw), 0.05, v * 0.65)
+        return x, y, ht(e1, x), ht(e2, y)
+    ll = lambda p: -np.log(np.clip(p, 1e-9, 1))
+
+    def score(out, mask):
+        p3 = {r: sum(out[f"{s}/{r}"] for s in "1X2") for r in "1X2"}
+        one = ll(np.choose([("1X2").index(x) for x in final], [p3[r] for r in "1X2"]))
+        nine = ll(np.choose([_COMBOS.index(x) for x in actual], [out[k] for k in _COMBOS]))
+        ev = sum(np.where((hh == i) & (ha == j), ll(out[(i, j)]), ll(1 - out[(i, j)])) for i, j in _HT_EVENTS)
+        return {"ms": one[mask].mean(), "iyms": nine[mask].mean(), "iy": ev[mask].mean()}
+    total = lambda s: s["ms"] + s["iyms"] + s["iy"]
+
+    def fit_state(w, mask):
+        x, y, a, b = xg(w)
+        out = {}
+        for s in "1X2":
+            k = mask & (res(hh, ha) == s)
+            out[s] = (float(((fh - hh)[k].sum() + 50) / ((x - a)[k].sum() + 50)),
+                      float(((fa - ha)[k].sum() + 50) / ((y - b)[k].sum() + 50)))
+        return out
+
+    def fit_cal(w, state, char, mask):
+        o = batch_model(*xg(w), state, c21=c21 if char else 1.0, c12=c12 if char else 1.0)
+        ratio = lambda hit, p: float(np.clip((hit[mask].sum() + 20) / (p[mask].sum() + 20), 0.5, 2.0))
+        return ({e: ratio((hh == e[0]) & (ha == e[1]), o[e]) for e in _HT_EVENTS},
+                {k: ratio(actual == k, o[k]) for k in ("2/1", "1/2")})
+    w = min((0.0, .25, .5, .75, 1.0), key=lambda v: score(batch_model(*xg(v)), B)["ms"])
+    best, pick = total(score(batch_model(*xg(w)), B)), (None, False, None)
+    for use_state in (False, True):
+        state = fit_state(w, A) if use_state else None
+        for char in (False, True):
+            for cal in (None, fit_cal(w, state, char, A)):
+                ht, combo = cal or (None, None)
+                v = total(score(batch_model(*xg(w), state, ht, combo, c21 if char else 1.0, c12 if char else 1.0), B))
+                if v < best - 1e-5:
+                    best, pick = v, (state, char, cal)
+    state, char, cal = pick
+    run = lambda x: batch_model(*x, state, *(cal or (None, None)), c21 if char else 1.0, c12 if char else 1.0)
+    old, new = score(batch_model(*xg(0.0)), C), score(run(xg(w)), C)
+    use = total(new) < total(old) and (w > 0 or any(pick))
+    ok = ~np.isnan(p1)
+    keep, market_gain = 1.0, None
+    if (ok & C).sum() >= 200:
+        mk = np.full((2, N), np.nan)
+        mk[0, ok], mk[1, ok] = market_xg(p1[ok], px[ok], ov[ok])
+        base = run if use else (lambda x: batch_model(*x))
+        wb = w if use else 0.0
+        k = min((1.0, .75, .5, .25, 0.0), key=lambda v: score(base(xg(wb, mk, v)), B & ok)["ms"])
+        before, after = score(base(xg(wb)), C & ok), score(base(xg(wb, mk, k)), C & ok)
+        if after["ms"] < before["ms"]:
+            keep, market_gain = k, (before["ms"], after["ms"])
+    full = np.ones(N, bool)
+    if use:
+        state = fit_state(w, full) if state else None
+        cal = fit_cal(w, state, char, full) if cal else None
+    o = run(xg(w)) if use else batch_model(*xg(0.0))
+    table = [{"Olay": f"İY {e[0]}-{e[1]}", "Model %": o[e][C].mean() * 100, "Gerçekleşen %": ((hh == e[0]) & (ha == e[1]))[C].mean() * 100} for e in _HT_EVENTS]
+    table += [{"Olay": f"İY/MS {k}", "Model %": o[k][C].mean() * 100, "Gerçekleşen %": (actual == k)[C].mean() * 100} for k in ("2/1", "1/2")]
+    return {"use": bool(use), "w": float(w) if use else 0.0, "state": state if use else None, "char": bool(char and use),
+            "ht": cal[0] if use and cal else None, "combo": cal[1] if use and cal else None, "keep": float(keep),
+            "market_gain": market_gain, "old": old, "new": new, "n": N, "n_test": int(C.sum()), "table": table}
+
+
+@st.cache_data(ttl=86400, show_spinner=False)
+def train_engine(day):
+    """Günde bir kez; veri alınamazsa hata fırlatır (önbelleğe alınmaz) ve eski model kullanılır."""
+    T = _training_table()
+    if len(T) < 800:
+        raise LookupError(f"yetersiz geçmiş maç ({len(T)})")
+    return evaluate_engine(T)
+
+
+def league_context(key, hl_id, before):
+    """Lig geçmişinden takım güçleri, geri dönüş sayımları ve puan durumu."""
+    best = []
+    for tag in (_history_tags(key, hl_id) if key else []):
+        rows = league_history(tag, key, hl_id)
+        if not best or (_ht_count(rows) > len(rows) / 2, len(rows)) > (_ht_count(best) > len(best) / 2, len(best)):
+            best = rows
+        if len(best) >= 100 and _ht_count(best) > len(best) / 2:
+            break
+    day = date.fromisoformat(before)
+    spring = key in ("no_eliteserien", "no_1div", "se_allsvenskan", "se_superettan", "jp_j1", "jp_j2", "kr_kleague1", "kr_k2", "cn_superleague")
+    start = date(day.year, 1, 1) if spring else date(day.year if day.month >= 7 else day.year - 1, 7, 1)
+    rows, back, table = [], Comebacks(), {}
+    for m in best:
+        ds = str(m.get("utcDate", ""))[:10]
+        ft, ht = m["score"]["fullTime"], m["score"].get("halfTime") or {}
+        if not ds or ds >= before or ft.get("home") is None or ft.get("away") is None:
+            continue
+        h, a, fh, fa = m["homeTeam"]["name"], m["awayTeam"]["name"], int(ft["home"]), int(ft["away"])
+        rows.append((date.fromisoformat(ds).toordinal(), h, a, fh, fa))
+        if ht.get("home") is not None and ht.get("away") is not None:
+            back.add(h, a, fh, fa, int(ht["home"]), int(ht["away"]))
+        if ds >= start.isoformat():
+            for t, x, y in ((h, fh, fa), (a, fa, fh)):
+                c = table.setdefault(t, [0, 0, 0])
+                c[0] += 3 if x > y else int(x == y)
+                c[1] += x - y
+                c[2] += 1
+    order = sorted(table, key=lambda t: (-table[t][0], -table[t][1]))
+    return {"ratings": fit_ratings(rows, day.toordinal()), "back": back, "table": table, "order": order,
+            "names": {r[i] for r in rows for i in (1, 2)}}
+
+
+def table_note(ctx, team):
+    if not team or team not in ctx["table"] or len(ctx["order"]) < 8:
+        return None
+    pos, pts = ctx["order"].index(team) + 1, ctx["table"][team][0]
+    lead, low = ctx["table"][ctx["order"][0]][0], ctx["table"][ctx["order"][-3]][0]
+    return f"{pos}. sıra, {pts} puan ({ctx['table'][team][2]} maç) · liderle fark {lead - pts} · sondan 3. sırayla fark {pts - low}"
+
+
+def engine_adjust(P, ctx, home, away):
+    """compute_joint_score_model için düzeltmeler; model geçmişte daha iyi çıkmadıysa None."""
+    if not P or not P.get("use"):
+        return None
+    combo = dict(P.get("combo") or {"2/1": 1.0, "1/2": 1.0})
+    if P.get("char") and ctx and home and away:
+        combo["2/1"] *= ctx["back"].factor(home, away)
+        combo["1/2"] *= ctx["back"].factor(away, home)
+    return {"state": P.get("state"), "ht": P.get("ht"), "combo": combo}
+
+
+def render_model_card(P):
+    st.markdown("#### Yeni model eskisinden iyi mi?")
+    if not P:
+        st.info("Model henüz sınanmadı. Maçları çektiğinde otomatik sınanır; geçmiş veri alınamazsa eski model kullanılır.")
+        return
+    better = lambda k: P["new"][k] < P["old"][k]
+    if P["use"]:
+        st.success(f"Yeni model kullanılıyor: hiç görmediği {P['n_test']} maçta eski modelden daha iyi tahmin etti.")
+    else:
+        st.warning(f"Eski model kullanılıyor: yeni model {P['n_test']} maçlık sınavda daha iyi çıkmadı.")
+    st.dataframe(pd.DataFrame([{"Tahmin": n, "Eski model hatası": round(P["old"][k], 4), "Yeni model hatası": round(P["new"][k], 4),
+                                "Sonuç": "✅ daha iyi" if better(k) else "➖ daha iyi değil"}
+                               for n, k in (("Maç sonucu", "ms"), ("İY/MS", "iyms"), ("İY 2-1, 1-2, 2-2", "iy"))]),
+                 hide_index=True, use_container_width=True)
+    st.caption("Hata ne kadar küçükse tahmin o kadar iyi. Son sütun yalnızca modelin önceden görmediği maçlara dayanır.")
+    parts = [("Rakip gücü", f"%{P['w'] * 100:.0f} ağırlık" if P["w"] else None), ("Skora göre oyun", "açık" if P["state"] else None),
+             ("Geri dönüş karakteri", "açık" if P["char"] else None), ("Yüzde düzeltme", "açık" if P["ht"] else None),
+             ("Piyasa oranı", f"%{(1 - P['keep']) * 100:.0f} ağırlık" if P["keep"] < 1 else None)]
+    stat_grid([(n, v or "kapalı") for n, v in parts])
+    st.caption("Kapalı olan parçalar geçmiş maçlarda tahmini iyileştirmediği için kullanılmıyor.")
+    with st.expander("Sürpriz yüzdeleri gerçekte tuttu mu?"):
+        st.dataframe(pd.DataFrame(P["table"]).round(2), hide_index=True, use_container_width=True)
+
+
+# ── Tahmin karnesi: her kupon maçtan önce kaydedilir, sonra sonuçlandırılır ──
+_LEDGER_FILE = os.environ.get("KARNE_DOSYASI", "tahmin_karnesi.json")
+
+
+def ledger_load():
+    import json
+    if "ledger" not in st.session_state:
+        try:
+            with open(_LEDGER_FILE, encoding="utf-8") as f:
+                st.session_state["ledger"] = json.load(f)
+        except (OSError, ValueError):
+            st.session_state["ledger"] = []
+    return st.session_state["ledger"]
+
+
+def ledger_save(rows):
+    import json
+    try:
+        with open(_LEDGER_FILE + ".tmp", "w", encoding="utf-8") as f:
+            json.dump(rows, f, ensure_ascii=False)
+        os.replace(_LEDGER_FILE + ".tmp", _LEDGER_FILE)
+    except OSError:
+        pass  # dosya yazılamazsa oturum boyunca tutulur; indirme düğmesi yine çalışır
+
+
+def ledger_record(coupons, mdata, day, scope):
+    """Başlamamış maçlardan kurulan kuponları kaydeder. Maçı başlamış eski kayıt değiştirilmez."""
+    import datetime as _dt
+    now = _dt.datetime.now(_dt.timezone.utc)
+    info = {f"{d['match']['homeTeam']['name']} — {d['match']['awayTeam']['name']}": d for d in mdata.values()}
+    rows = ledger_load()
+    for kind, picks in coupons.items():
+        if not picks:
+            continue
+        cid = f"{day}|{scope}|{kind}"
+        old = next((r for r in rows if r["id"] == cid), None)
+        if old and any((_match_datetime(p["utc"]) or now) <= now for p in old["picks"]):
+            continue
+        entry = {"id": cid, "day": day, "scope": scope, "kind": kind, "picks": []}
+        for p in picks:
+            d = info[p["match"]]
+            m = d["match"]
+            entry["picks"].append({"home": m["homeTeam"]["name"], "away": m["awayTeam"]["name"], "utc": m.get("utcDate", ""),
+                                   "key": d.get("curated_key"), "pick": p["pick"], "pct": round(float(p["pct"]), 3),
+                                   "odds": p.get("odds"), "res": None, "score": ""})
+        if old:
+            rows[rows.index(old)] = entry
+        else:
+            rows.append(entry)
+    ledger_save(rows)
+
+
+def settle_pick(pick, fh, fa, hh=None, ha=None):
+    """True tuttu, False tutmadı, None ilk yarı skoru gerekli ama bilinmiyor / tanınmayan bahis."""
+    sign = lambda x, y: "1" if x > y else "2" if x < y else "X"
+    ht = hh is not None and ha is not None
+    for mark, v in (("(1)", "1"), ("(X)", "X"), ("(2)", "2")):
+        if pick.endswith(mark):
+            return sign(fh, fa) == v
+    m = re.match(r"Çifte Şans (1X|X2|12)", pick)
+    if m:
+        return sign(fh, fa) in m.group(1)
+    m = re.match(r"(İlk Yarı )?(\d\.\d) (Üst|Alt)$", pick)
+    if m:
+        if m.group(1) and not ht:
+            return None
+        goals = (hh + ha) if m.group(1) else fh + fa
+        return (goals > float(m.group(2))) == (m.group(3) == "Üst")
+    if pick in ("MS KG VAR", "MS KG YOK"):
+        return (fh > 0 and fa > 0) == pick.endswith("VAR")
+    if pick == "6+ Gol":
+        return fh + fa >= 6
+    m = re.match(r"(İY|MS) (\d+)-(\d+)$", pick)
+    if m:
+        want = int(m.group(2)), int(m.group(3))
+        if m.group(1) == "MS":
+            return (fh, fa) == want
+        return (hh, ha) == want if ht else None
+    m = re.match(r"İY/MS ([12X])/([12X])$", pick)
+    if m:
+        return (sign(hh, ha), sign(fh, fa)) == m.groups() if ht else None
+    if pick == "İY KG VAR / MS KG VAR":
+        return hh > 0 and ha > 0 if ht else None
+    return None
+
+
+def ledger_settle():
+    """Biten maçların sonuçlarını kaynaklardan bulur. Döner: (yeni sonuçlanan, hâlâ bekleyen)."""
+    import datetime as _dt
+    now = _dt.datetime.now(_dt.timezone.utc)
+    rows, cache, done, wait = ledger_load(), {}, 0, 0
+
+    def results(day, key):
+        if (day, key) not in cache:
+            found = list(espn_day(day, [key])) if key in _ESPN_CODES else []
+            if key == "de_3liga":
+                found += openliga_day(day)
+            if AF_KEY_DEFAULT and not _af_is_suspended(AF_KEY_DEFAULT):
+                if (day, None) not in cache:
+                    cache[(day, None)] = [af_normalize_fixture(x) for x in af_fixtures_by_date(AF_KEY_DEFAULT, day)]
+                found += [x for x in cache[(day, None)] if _AF_ID_TO_CURATED.get(x.get("_af_league_id")) == key]
+            if key in _CSV_HT or key in _CSV_FT:
+                found += [x for x in league_history("csv", key) if str(x["utcDate"])[:10] == day]
+            cache[(day, key)] = found
+        return cache[(day, key)]
+    for r in rows:
+        for p in r["picks"]:
+            when = _match_datetime(p["utc"])
+            if p["res"] is not None or not when or (now - when).total_seconds() < 6900:
+                wait += p["res"] is None
+                continue
+            probe = {"utcDate": p["utc"], "homeTeam": {"name": p["home"]}, "awayTeam": {"name": p["away"]}}
+            for m in results(when.date().isoformat(), p["key"]):
+                if not _same_fixture(probe, m):
+                    continue
+                if m["status"] in ("POSTPONED", "CANCELLED"):
+                    p["res"], p["score"] = "iptal", "oynanmadı"
+                    break
+                if m["status"] != "FINISHED":
+                    continue
+                ft, ht = m["score"]["fullTime"], m["score"].get("halfTime") or {}
+                hit = settle_pick(p["pick"], ft["home"], ft["away"], ht.get("home"), ht.get("away"))
+                if hit is not None:
+                    p["res"] = "tuttu" if hit else "tutmadı"
+                    p["score"] = f"{ft['home']}-{ft['away']}" + (f" (İY {ht['home']}-{ht['away']})" if ht.get("home") is not None else "")
+                    break
+            if p["res"] is None and (now - when).days >= 7:
+                p["res"], p["score"] = "iptal", "sonuç bulunamadı"
+            done += p["res"] is not None
+            wait += p["res"] is None
+    ledger_save(rows)
+    return done, wait
+
+
+def ledger_report(rows):
+    """Kupon türüne göre: kaç kupon/seçim tuttu, model kaç bekliyordu, oran varsa düz bahis getirisi."""
+    out = {}
+    for r in rows:
+        o = out.setdefault(r["kind"], {"Kupon türü": r["kind"], "kupon": 0, "tutan": 0, "seçim": 0, "hit": 0, "exp": 0.0, "bet": 0, "net": 0.0})
+        live = [p for p in r["picks"] if p["res"] != "iptal"]
+        if live and all(p["res"] for p in live):
+            o["kupon"] += 1
+            o["tutan"] += all(p["res"] == "tuttu" for p in live)
+        for p in live:
+            if not p["res"]:
+                continue
+            win = p["res"] == "tuttu"
+            o["seçim"] += 1
+            o["hit"] += win
+            o["exp"] += p["pct"] / 100.0
+            if p.get("odds"):
+                o["bet"] += 1
+                o["net"] += p["odds"] - 1 if win else -1
+    return [{"Kupon türü": o["Kupon türü"], "Kupon": f"{o['tutan']} / {o['kupon']} tuttu", "Seçim": f"{o['hit']} / {o['seçim']} tuttu",
+             "Modelin beklediği": f"{o['exp']:.1f}", "Getiri": f"%{o['net'] / o['bet'] * 100:+.0f} ({o['bet']} oranlı bahis)" if o["bet"] else "oran yok"}
+            for o in out.values() if o["seçim"]]
+
+
+def render_ledger():
+    import json
+    st.markdown("#### 🎓 Modelin karnesi")
+    st.caption("Maçları her çektiğinde hazırlanan kuponlar maçtan önce otomatik kaydedilir. Oynamasan da modelin gerçekten tutup tutmadığını burada görürsün.")
+    rows = ledger_load()
+    c1, c2, c3 = st.columns(3, vertical_alignment="bottom")
+    if c1.button("🔄 Sonuçları güncelle", use_container_width=True, disabled=not rows, key="led_settle"):
+        with st.spinner("Sonuçlar aranıyor..."):
+            done, wait = ledger_settle()
+        st.toast(f"{done} seçim sonuçlandı, {wait} seçim bekliyor.")
+    c2.download_button("⬇️ Karneyi yedekle", json.dumps(rows, ensure_ascii=False), "tahmin_karnesi.json",
+                       use_container_width=True, disabled=not rows, key="led_down")
+    with c3.popover("⬆️ Yedeği yükle", use_container_width=True):
+        up = st.file_uploader("tahmin_karnesi.json", type=["json"], key="led_up")
+        if up is not None and st.session_state.get("_led_loaded") != up.file_id:
+            try:
+                have = {r["id"] for r in rows}
+                extra = [r for r in json.load(up) if r["id"] not in have and isinstance(r["picks"], list)]
+                rows.extend(extra)
+                ledger_save(rows)
+                st.session_state["_led_loaded"] = up.file_id
+                st.success(f"{len(extra)} kupon eklendi.")
+            except (ValueError, KeyError, TypeError):
+                st.error("Dosya okunamadı.")
+    if not rows:
+        st.info("Henüz kayıtlı tahmin yok. Maçları çekince başlar.")
+        return
+    report = ledger_report(rows)
+    if report:
+        st.dataframe(pd.DataFrame(report), hide_index=True, use_container_width=True)
+        if sum(p["res"] in ("tuttu", "tutmadı") for r in rows for p in r["picks"]) < 100:
+            st.caption("Henüz 100 seçimden az sonuç var; bu sayılarla karar verme, şans payı çok büyük.")
+    else:
+        st.caption("Sonuçlanan seçim yok. Maçlar bitince 'Sonuçları güncelle'ye bas.")
+    with st.expander(f"Kayıtlı kuponlar ({len(rows)})"):
+        icon = {"tuttu": "✅", "tutmadı": "❌", "iptal": "➖", None: "⏳"}
+        st.dataframe(pd.DataFrame([{"Gün": r["day"], "Kupon": r["kind"], "Maç": f"{p['home']} — {p['away']}", "Bahis": p["pick"],
+                                    "%": round(p["pct"], 1), "Sonuç": f"{icon.get(p['res'], '⏳')} {p['score']}"}
+                                   for r in reversed(rows[-60:]) for p in r["picks"]]), hide_index=True, use_container_width=True)
+    st.caption("Streamlit Cloud uygulamayı yeniden başlatınca kayıt silinebilir; ara sıra yedekle.")
+
+
+def stake_advice(chance, total, bank):
+    """Çeyrek Kelly; kasanın en fazla %2'si, tutma olasılığı %10'un altındaysa en fazla %0,5'i."""
+    p = chance / 100.0
+    if total <= 1 or p * total <= 1:
+        return 0.0
+    return min((p * total - 1) / (total - 1) * 0.25, 0.005 if p < 0.10 else 0.02) * bank
+
+
+def af_prematch(match):
+    """API-Football'dan sakat/cezalılar ve ilk 11 (düğmeyle; 2-3 istek harcar)."""
+    fid = match.get("id") if match.get("_source") == "af" else None
+    when = _match_datetime(match.get("utcDate"))
+    if not fid and when:
+        for x in af_fixtures_by_date(AF_KEY_DEFAULT, when.date().isoformat()):
+            x = af_normalize_fixture(x)
+            if _AF_ID_TO_CURATED.get(x.get("_af_league_id")) == match.get("_curated_key") and _same_fixture(match, x):
+                fid = x["id"]
+                break
+    if not fid:
+        return {"error": "Maç API-Football'da bulunamadı."}
+    out = {}
+    for name, path in (("injuries", "injuries"), ("lineups", "fixtures/lineups")):
+        try:
+            r = requests.get(f"{AF_BASE}/{path}", headers={"x-apisports-key": AF_KEY_DEFAULT}, params={"fixture": fid}, timeout=20)
+            payload = r.json()
+        except (requests.RequestException, ValueError) as exc:
+            return {"error": type(exc).__name__}
+        if payload.get("errors"):
+            return {"error": str(payload["errors"])[:200]}
+        out[name] = payload.get("response") or []
+    return out
+
+
+def render_prematch(d):
+    """Maç öncesi durum: güç, dinlenme, puan durumu, geri dönüş, kadro."""
+    import datetime as _dt
+    m, info = d["match"], d.get("engine") or {}
+    when = _match_datetime(m.get("utcDate"))
+    st.markdown("**Maç öncesi durum**")
+    lines = []
+    for i, side in enumerate(("homeTeam", "awayTeam")):
+        bits, name = [], m[side]["name"]
+        rating = (info.get("rating") or (None, None))[i]
+        if rating:
+            bits.append(f"hücum {rating[0]:.2f}, savunma zaafı {rating[1]:.2f} (1.00 = lig ortalaması)")
+        if (info.get("table") or (None, None))[i]:
+            bits.append(info["table"][i])
+        dates = list((info.get("last") or ([], []))[i])
+        espn_id = (m.get("_espn_ids") or (None, None))[i]
+        if espn_id:
+            try:
+                dates += [x["utcDate"] for x in espn_team_matches(espn_id)]
+            except Exception:
+                pass
+        played = [x for x in map(_match_datetime, dates) if x and when and x.date() < when.date()]
+        if played:
+            rest = (when.date() - max(played).date()).days
+            busy = len({x.date() for x in played if (when - x) <= _dt.timedelta(days=14)})
+            bits.append(f"son maçtan beri {rest} gün, son 14 günde {busy} maç" + (" ⚠️ yorgun olabilir" if rest <= 3 or busy >= 4 else ""))
+        lines.append(f"- **{name}:** " + (" · ".join(bits) if bits else "ek veri yok"))
+    st.markdown("\n".join(lines))
+    if info.get("char"):
+        st.caption(f"Geri dönüş eğilimi (1.00 = ortalama): 2/1 için {info['char'][0]:.2f}, 1/2 için {info['char'][1]:.2f}")
+    if info.get("gap") is not None and info["gap"] >= 12:
+        st.warning(f"Form modeli piyasadan {info['gap']:.0f} puan sapıyor. Piyasa genelde daha isabetlidir; kadro veya sakatlık haberi olabilir.")
+    if AF_KEY_DEFAULT:
+        key = f"_pre_{m.get('id')}"
+        if st.button("🏥 Sakatları ve ilk 11'i getir", key=f"btn{key}"):
+            st.session_state[key] = af_prematch(m)
+        pre = st.session_state.get(key)
+        if pre and pre.get("error"):
+            st.warning(f"Kadro bilgisi alınamadı: {pre['error']}")
+        elif pre:
+            out = {}
+            for x in pre["injuries"]:
+                out.setdefault((x.get("team") or {}).get("name", "?"), []).append(
+                    f"{(x.get('player') or {}).get('name', '?')} ({(x.get('player') or {}).get('reason') or 'belirsiz'})")
+            for t, names in out.items():
+                st.markdown(f"**{t} eksikleri:** {', '.join(dict.fromkeys(names))}")
+            for x in pre["lineups"]:
+                st.markdown(f"**{(x.get('team') or {}).get('name')} ilk 11 ({x.get('formation') or '?'}):** "
+                            + ", ".join((y.get("player") or {}).get("name", "?") for y in x.get("startXI") or []))
+            if not out:
+                st.caption("Bildirilen eksik oyuncu yok.")
+            if not pre["lineups"]:
+                st.caption("İlk 11 henüz açıklanmadı (genelde maçtan 20-40 dakika önce gelir).")
+    st.caption("Yorgunluk, puan durumu ve kadro yalnızca bilgi içindir; yüzdelere eklenmez.")
 
 
 # ══════════════════════════════════════════════════════════════════
@@ -4042,7 +4662,7 @@ def score_mat(hx, ax, mx=None):
     return {k: round(v, 6) for k, v in grid.items()}
 
 
-def compute_joint_score_model(hx, ax, h_htxg, a_htxg):
+def compute_joint_score_model(hx, ax, h_htxg, a_htxg, adjust=None):
     """Build a coherent HT → second-half → FT model and exact IY/MS outcomes.
 
     Half-time score and second-half goals are modeled separately. Full-time
@@ -4069,6 +4689,15 @@ def compute_joint_score_model(hx, ax, h_htxg, a_htxg):
 
     ht_mat = score_mat(h_htxg, a_htxg, mx)
     sh_mat = score_mat(h_2hxg, a_2hxg, mx)
+    adjust = adjust or {}
+    if adjust.get("ht"):  # geçmiş maçlarla düzeltilen ilk yarı skorları
+        ht_mat = {k: v * adjust["ht"].get(k, 1.0) for k, v in ht_mat.items()}
+        _t = sum(ht_mat.values())
+        ht_mat = {k: round(v * 100.0 / _t, 6) for k, v in ht_mat.items()}
+    # ikinci yarı temposu devre arası duruma göre değişir (geride olan yüklenir)
+    _state = adjust.get("state") or {}
+    sh_by = {r: score_mat(h_2hxg * _state[r][0], a_2hxg * _state[r][1], mx) if r in _state else sh_mat for r in ("1", "X", "2")}
+    _combo_f = adjust.get("combo") or {}
     ms_accum = {}
     kg_accum = {"VV": 0.0, "VY": 0.0, "YV": 0.0, "YY": 0.0}
     combo_accum = {f"{iy}/{ms}": 0.0 for iy in ("1", "X", "2") for ms in ("1", "X", "2")}
@@ -4078,9 +4707,9 @@ def compute_joint_score_model(hx, ax, h_htxg, a_htxg):
 
     for (hh, ha), p_ht in ht_mat.items():
         iy_result = _result(hh, ha)
-        for (sh, sa), p_sh in sh_mat.items():
-            p_joint = p_ht * p_sh / 100.0
+        for (sh, sa), p_sh in sh_by[iy_result].items():
             final_h, final_a = hh + sh, ha + sa
+            p_joint = p_ht * p_sh / 100.0 * _combo_f.get(f"{iy_result}/{_result(final_h, final_a)}", 1.0)
             key = (final_h, final_a)
             ms_accum[key] = ms_accum.get(key, 0.0) + p_joint
             combo_accum[f"{iy_result}/{_result(final_h, final_a)}"] += p_joint
@@ -8363,6 +8992,14 @@ if fetch_btn:
         )
         scorers = get_scorers_dispatch(AF_KEY_DEFAULT, _source, sel_af_id, sel_season_year, sel_code, _sofa_meta)
         time.sleep(0.3)
+    with st.spinner("Model geçmiş maçlarla sınanıyor (günde bir kez, 1 dakika kadar sürebilir)..."):
+        try:
+            _engine = train_engine(str(date.today()))
+        except Exception as exc:
+            _engine = None
+            _record_provider_diagnostic("Model sınavı", type(exc).__name__, str(exc)[:120])
+    st.session_state["_engine"] = _engine
+    _contexts = {}
     bar=st.progress(0)
     for i,m in enumerate(matches):
         mid=m["id"]
@@ -8420,7 +9057,18 @@ if fetch_btn:
                 country_name=_match_country,
                 couk_code=_CSV_HT.get(_key),
             )
-        _odds_xg = xg_from_odds(matched_odds) if _form_partial else None
+        _market_xg = xg_from_odds(matched_odds)
+        _odds_xg = _market_xg if _form_partial else None
+        if (_key, _before) not in _contexts:
+            _contexts[_key, _before] = league_context(_key, _lg_row.get("highlightly_id"), _before)
+        _ctx = _contexts[_key, _before]
+        _nh, _na = match_team_name(hn, _ctx["names"]), match_team_name(an, _ctx["names"])
+        _rated = rating_xg(_ctx["ratings"], _nh, _na)
+        _teams = (_ctx["ratings"] or {}).get("teams", {})
+        _adjust = engine_adjust(_engine, _ctx, _nh, _na)
+        _info = {"rating": (_teams.get(_nh), _teams.get(_na)), "table": (table_note(_ctx, _nh), table_note(_ctx, _na)),
+                 "last": ([x.get("utcDate") for x in h_rows[:5]], [x.get("utcDate") for x in a_rows[:5]]),
+                 "char": (_ctx["back"].factor(_nh, _na), _ctx["back"].factor(_na, _nh)) if _nh and _na and _ctx["back"].n >= 50 else None}
         if _form_missing:
             # No generic xG defaults: do not produce a synthetic score model.
             hxg = axg = h_htxg = a_htxg = None
@@ -8433,6 +9081,15 @@ if fetch_btn:
             if _form_partial or None in (hxg, axg):
                 _form_partial = True
                 hxg, axg = _odds_xg or (fallback_xg(hf, af, _averages, True), fallback_xg(af, hf, _averages, False))
+            elif _engine:
+                if _rated and _engine["w"]:  # rakip gücüyle harmanla
+                    hxg, axg = (x * (1 - _engine["w"]) + y * _engine["w"] for x, y in zip((hxg, axg), _rated))
+                if _market_xg:
+                    _own, _mkt = (batch_model(*(np.array([v]) for v in (x, y, x * HT_GOAL_SHARE, y * HT_GOAL_SHARE)))
+                                  for x, y in ((hxg, axg), _market_xg))
+                    _info["gap"] = max(abs(sum(_own[f"{a}/{r}"][0] - _mkt[f"{a}/{r}"][0] for a in "1X2")) for r in "1X2") * 100
+                    hxg, axg = (x * _engine["keep"] + y * (1 - _engine["keep"]) for x, y in zip((hxg, axg), _market_xg))
+                hxg, axg = round(float(hxg), 3), round(float(axg), 3)
             h_htxg = calc_ht_xg(hf, af, hxg)
             a_htxg = calc_ht_xg(af, hf, axg)
             if h_htxg is None: h_htxg = round(hxg * HT_GOAL_SHARE, 3)
@@ -8447,7 +9104,7 @@ if fetch_btn:
                 # First-half xG is capped consistently inside the final-match goal budget.
                 h_htxg = round(min(float(h_htxg), float(hxg) * 0.65), 3)
                 a_htxg = round(min(float(a_htxg), float(axg) * 0.65), 3)
-                score_model = compute_joint_score_model(hxg, axg, h_htxg, a_htxg)
+                score_model = compute_joint_score_model(hxg, axg, h_htxg, a_htxg, adjust=_adjust)
                 if score_model:
                     h_htxg = score_model["ht_xg_home"]
                     a_htxg = score_model["ht_xg_away"]
@@ -8550,6 +9207,7 @@ if fetch_btn:
             "form_missing": _form_missing,
             "curated_key": _key,
             "form_partial": _form_partial,
+            "engine": _info,
             "veri": ("YOK" if _form_missing else
                      ("🟠 Gerçek orandan" if _odds_xg else "🟠 Tek takım formu" if (hf or af) else
                       "🔴 Lig ortalaması" if _averages else "🔴 Genel ortalama") if _form_partial else
@@ -8560,6 +9218,7 @@ if fetch_btn:
     bar.empty()
     st.session_state["_last_diagnostics"] = list(_PROVIDER_DIAGNOSTICS)
     st.session_state["_fetched_at"] = time.time()
+    st.session_state["_ledger_pending"] = True
     st.session_state["_fetched_scope"] = (str(sel_date), sel_label)
 
 # ══════════════════════════════════════════════════════════════════
@@ -8759,6 +9418,8 @@ def _coupon_table(picks):
             side.append(f"değer %{p['ev']:+.0f}")
         if p.get("strong"):
             side.append("🟢 banko")
+        if ((d.get("engine") or {}).get("gap") or 0) >= 12:
+            side.append("⚠️ piyasa farklı düşünüyor")
         rows.append(
             f'<div class="cp-row"><div><div class="cp-match">{i}. {escape(p["match"])}</div>'
             f'<div class="cp-meta">{_when_text(d.get("match") or {})} · {escape(str(d.get("league_name", "")))}</div>'
@@ -8949,7 +9610,11 @@ def render_play_panel(name, picks, mdata):
             st.error("Bu oranlarla kupon modele göre zararda. Oynamamak daha doğru."
                      + (f" Oranı düşük kalan: {', '.join(bad)}" if bad else ""))
         else:
-            st.info("Model bu oranları değerli buluyor. Model yanılabilir; bu bir kazanç garantisi değildir.")
+            bank = st.number_input("Bahis için ayırdığın toplam kasa (TL)", min_value=0.0, value=1000.0, step=100.0, key=f"{key}_bank")
+            advice = stake_advice(v["chance"], v["total"], bank)
+            st.info(f"Model bu oranları değerli buluyor. Bu kasa için en fazla **{advice:,.0f} TL** yatır"
+                    + (f"; girdiğin {stake:,.0f} TL fazla." if stake > advice else ".")
+                    + " Model yanılabilir; bu bir kazanç garantisi değildir.")
         st.markdown("**3.** Sitede oynadıysan takibe ekle.")
         if st.button("✅ Oynadım, takibe ekle", key=f"{key}_save"):
             st.session_state.setdefault("played_coupons", []).append({
@@ -9218,6 +9883,15 @@ if _has_data:
         ("Gerçek oranlı", sum(bool(d.get("raw_odds")) for d in _vals)),
     ])
 
+if _has_data and st.session_state.pop("_ledger_pending", False):
+    _pool = _coupon_pool(st.session_state.mdata, True)
+    if _pool:
+        ledger_record({
+            "🟢 Banko": build_banko_coupon(_pool, 3), "🟡 Normal": build_normal_coupon(_pool, 4),
+            "💣 Sürpriz": build_surprise_coupon(rank_surprises(_pool), 1), "🔥 6+ Gol": build_six_plus_coupon(_pool, 2),
+            "🎲 KG Sürpriz": build_kg_surprise_coupon(_pool, "Dengeli Sürpriz", {"kg_combo"}, 4),
+        }, st.session_state.mdata, *st.session_state["_fetched_scope"])
+
 tab_coupon, tab_scan, tab_match, tab_track, tab_test = st.tabs(
     ["🧾 Kuponlar", "📊 Maç tarama", "⚽ Maç detayı", "📒 Takip", "📈 Geçmiş testi"])
 _START_HINT = "Yukarıdan tarih ve lig seçip **🔍 Maçları Çek** düğmesine bas."
@@ -9333,6 +10007,7 @@ with tab_match:
         _sel = st.session_state.mdata.get(_shown[_idx]["id"], {})
         if _sel.get("stats", {}).get("model_available"):
             render_match_summary(_sel)
+        render_prematch(_sel)
         for m in [_shown[_idx]]:
             mid=m["id"]
             hn=m["homeTeam"]["name"]
@@ -9458,9 +10133,14 @@ with tab_match:
 
 
 with tab_track:
+    render_ledger()
+    st.divider()
+    st.markdown("#### 💰 Gerçekten oynadıklarım")
     render_coupon_tracker()
 
 with tab_test:
+    render_model_card(st.session_state.get("_engine"))
+    st.divider()
     st.markdown("#### Model geçmişte ne kadar tuttu?")
     st.caption("Tahminler sadece maç tarihinden önceki sonuçlarla üretilir. Böylece gelecek sonuçları geçmiş tahminlere sızdırmayan kronolojik test yapılır.")
     auto_col, info_col = st.columns([1, 1.5])
