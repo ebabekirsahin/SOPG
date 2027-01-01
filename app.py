@@ -28,6 +28,8 @@ def calc_live_minute(m):
     status = m.get("status", "")
     if status == "PAUSED":
         return 45
+    if m.get("_minute"):  # sağlayıcının bildirdiği gerçek dakika
+        return max(1, min(90, int(m["_minute"])))
 
     utc_str = m.get("utcDate", "")
     if not utc_str:
@@ -581,12 +583,7 @@ _AF_ID_TO_FDORG = {
 
 # Kullanıcının özellikle istediği üst ligler. API-Football V3 lig ID'leri.
 # Genel /leagues cevabında görünmeseler bile ID ile ayrıca sorgulanırlar.
-_PRIORITY_LEAGUES = {
-    322: {"name": "Süper Lig", "country": "Turkey"},
-    259: {"name": "Ekstraklasa", "country": "Poland"},
-    119: {"name": "Superliga", "country": "Denmark"},
-    253: {"name": "Eliteserien", "country": "Norway"},
-}
+_PRIORITY_LEAGUES = {}
 
 
 # Ek veri sağlayıcıları. Highlightly'nin doğrudan hesabı ve RapidAPI aboneliği
@@ -866,6 +863,7 @@ def _hl_normalize_match(m):
         "score": {"fullTime": {"home": h_score, "away": a_score},
                   "halfTime": {"home": None, "away": None}},
         "goals": [], "_source": "highlightly",
+        "_minute": state.get("clock") if isinstance(state.get("clock"), int) else None,
         "_hl_league_id": league_obj.get("id") if isinstance(league_obj, dict) else None,
         "_hl_league_name": league_obj.get("name") if isinstance(league_obj, dict) else "",
         "_hl_country": hl_country,
@@ -1031,9 +1029,12 @@ def ninjas_team_matches(_key, team_id, n):
         r = requests.get(f"{API_NINJAS_BASE}/soccermatches",
                          headers={"X-Api-Key": _key},
                          params={"team": team_id, "season": _dt.date.today().year, "offset": 0}, timeout=20)
-        if r.status_code != 200:
-            return []
-        rows = [_ninjas_normalize_match(x) for x in r.json() if isinstance(x, dict)]
+        raw = r.json() if r.status_code == 200 else []
+        if len(raw) < n:
+            r = requests.get(f"{API_NINJAS_BASE}/soccermatches", headers={"X-Api-Key": _key},
+                             params={"team": team_id, "season": _dt.date.today().year - 1, "offset": 0}, timeout=20)
+            raw = raw + (r.json() if r.status_code == 200 else [])
+        rows = [_ninjas_normalize_match(x) for x in raw if isinstance(x, dict)]
         rows = [x for x in rows if x.get("status") == "FINISHED"]
         rows.sort(key=lambda x: x.get("utcDate", ""), reverse=True)
         return rows[:n]
@@ -1119,11 +1120,46 @@ _CURATED_LEAGUE_SPECS = [
     {"key":"de_bundesliga2", "country":"Germany", "country_aliases":["germany","deutschland"], "name":"2. Bundesliga", "aliases":["2bundesliga","bundesliga2","german2bundesliga"], "tier":1},
     {"key":"de_3liga", "country":"Germany", "country_aliases":["germany","deutschland"], "name":"3. Liga", "aliases":["3liga","3bundesliga","german3liga"], "tier":2},
     {"key":"nl_eerste", "country":"Netherlands", "country_aliases":["netherlands","holland","the netherlands"], "name":"Eerste Divisie", "aliases":["eerstedivisie","keuken kampioen divisie"], "tier":1},
+    {"key":"uefa_el", "country":"Europe", "country_aliases":["europe","uefa","world","international"], "name":"UEFA Europa League", "aliases":["uefaeuropaleague","europaleague"], "tier":0},
+    {"key":"pt_primeira", "country":"Portugal", "country_aliases":["portugal"], "name":"Primeira Liga", "aliases":['primeiraliga', 'ligaportugal'], "tier":0},
+    {"key":"se_allsvenskan", "country":"Sweden", "country_aliases":["sweden"], "name":"Allsvenskan", "aliases":['allsvenskan'], "tier":0},
+    {"key":"pt_liga2", "country":"Portugal", "country_aliases":["portugal"], "name":"Liga Portugal 2", "aliases":['ligaportugal2', 'segundaliga'], "tier":1},
+    {"key":"se_superettan", "country":"Sweden", "country_aliases":["sweden"], "name":"Superettan", "aliases":['superettan'], "tier":1},
+    {"key":"sco_champ", "country":"Scotland", "country_aliases":["scotland"], "name":"Scottish Championship", "aliases":['championship', 'scottishchampionship'], "tier":1},
+    {"key":"eng_national", "country":"England", "country_aliases":["england"], "name":"National League", "aliases":['nationalleague'], "tier":2},
+    {"key":"at_2liga", "country":"Austria", "country_aliases":["austria"], "name":"2. Liga", "aliases":['2liga'], "tier":1},
+    {"key":"dk_1div", "country":"Denmark", "country_aliases":["denmark"], "name":"Danish 1. Division", "aliases":['1division', '1stdivision'], "tier":1},
+    {"key":"no_1div", "country":"Norway", "country_aliases":["norway"], "name":"OBOS-ligaen", "aliases":['1division', 'obosligaen'], "tier":1},
+    {"key":"pl_1liga", "country":"Poland", "country_aliases":["poland"], "name":"I Liga", "aliases":['iliga', '1liga'], "tier":1},
+    {"key":"ch_challenge", "country":"Switzerland", "country_aliases":["switzerland"], "name":"Challenge League", "aliases":['challengeleague'], "tier":1},
+    {"key":"jp_j2", "country":"Japan", "country_aliases":["japan"], "name":"J2 League", "aliases":['j2league'], "tier":1},
+    {"key":"kr_k2", "country":"South Korea", "country_aliases":["southkorea"], "name":"K League 2", "aliases":['kleague2'], "tier":1},
+    {"key":"tr_2lig", "country":"Turkey", "country_aliases":["turkey"], "name":"TFF 2. Lig", "aliases":['2lig', 'tff2lig'], "tier":2},
     {"key":"be_challenger", "country":"Belgium", "country_aliases":["belgium"], "name":"Challenger Pro League", "aliases":["challengerproleague","firstdivisionb","belgianfirstdivisionb"], "tier":1},
 ]
 
 
+# API-Football lig ID'leri: eşleşme isimden değil ID'den yapılır.
+_CURATED_AF_IDS = {
+ "tr_superlig":203,"tr_1lig":204,"tr_2lig":205,"eng_premier":39,"eng_championship":40,"eng_leagueone":41,
+ "eng_leaguetwo":42,"eng_national":43,"uefa_cl":2,"uefa_el":3,"uefa_ecl":848,"fr_ligue1":61,"fr_ligue2":62,"es_laliga":140,
+ "es_laliga2":141,"it_seriea":135,"it_serieb":136,"de_bundesliga":78,"de_bundesliga2":79,"de_3liga":80,
+ "nl_eredivisie":88,"nl_eerste":89,"be_proleague":144,"be_challenger":145,"sco_premiership":179,"sco_champ":180,
+ "at_bundesliga":218,"at_2liga":219,"dk_superliga":119,"dk_1div":120,"ch_superleague":207,"ch_challenge":208,
+ "no_eliteserien":103,"no_1div":104,"pl_ekstraklasa":106,"pl_1liga":107,"gr_superleague":197,"ru_premier":235,
+ "au_aleague":188,"jp_j1":98,"jp_j2":99,"kr_kleague1":292,"kr_k2":293,"cn_superleague":169,
+ "pt_primeira":94,"pt_liga2":95,"se_allsvenskan":113,"se_superettan":114,
+}
+_AF_ID_TO_CURATED = {v: k for k, v in _CURATED_AF_IDS.items()}
+_TR_COUNTRY = {"Turkey":"Türkiye","England":"İngiltere","Europe":"Avrupa","France":"Fransa","Spain":"İspanya",
+ "Italy":"İtalya","Germany":"Almanya","Netherlands":"Hollanda","Belgium":"Belçika","Scotland":"İskoçya",
+ "Austria":"Avusturya","Denmark":"Danimarka","Switzerland":"İsviçre","Norway":"Norveç","Poland":"Polonya",
+ "Greece":"Yunanistan","Russia":"Rusya","Australia":"Avustralya","Japan":"Japonya","South Korea":"Güney Kore",
+ "China":"Çin","Portugal":"Portekiz","Sweden":"İsveç"}
+
+
 _CURATED_NINJAS_CODES = {
+    "uefa_el": "uel", "pt_primeira": "primeiraliga", "se_allsvenskan": "allsvenskan",
     "tr_superlig": "superlig", "eng_premier": "epl", "uefa_cl": "ucl", "uefa_ecl": "uecl",
     "fr_ligue1": "ligue1", "es_laliga": "laliga", "it_seriea": "seriea",
     "de_bundesliga": "bundesliga", "nl_eredivisie": "eredivisie",
@@ -1138,9 +1174,10 @@ _CURATED_NINJAS_CODES = {
 }
 
 _CURATED_FD_CODES = {
+    "eng_championship": "ELC", "pt_primeira": "PPL", "uefa_el": "EL",
     "eng_premier": "PL", "uefa_cl": "CL", "uefa_ecl": "ECL", "fr_ligue1": "FL1",
     "es_laliga": "PD", "it_seriea": "SA", "de_bundesliga": "BL1",
-    "nl_eredivisie": "DED", "be_proleague": "BSA",
+    "nl_eredivisie": "DED",
 }
 
 
@@ -1154,9 +1191,9 @@ def _curated_spec_for_league(name, country=""):
         # A country-less fixture is accepted only for the unique UEFA competition names.
         if c and c not in country_keys:
             continue
-        if not c and spec["key"] not in ("uefa_cl", "uefa_ecl"):
+        if not c and spec["key"] not in ("uefa_cl", "uefa_el", "uefa_ecl"):
             continue
-        aliases = {_league_search_key(x) for x in spec["aliases"]}
+        aliases = {_league_search_key(x) for x in spec["aliases"] + [spec["name"]]}
         # Exact normalized league-name matching is intentional: it prevents
         # "2. Bundesliga" being swallowed by "Bundesliga" and excludes youth,
         # qualification, regional or similarly named competitions.
@@ -1195,12 +1232,13 @@ def _build_curated_league_index(merged):
                 "provider": "auto", "logo": None, "country_code": "",
                 "country_flag": None, "data_quality": 0.0,
                 "current_season": date.today().year,
-                "all_seasons": [date.today().year], "type": "Cup" if spec["key"] in ("uefa_cl", "uefa_ecl") else "League",
+                "all_seasons": [date.today().year], "type": "Cup" if spec["key"] in ("uefa_cl", "uefa_el", "uefa_ecl") else "League",
             }
         item.update({
             "league_name": spec["name"], "country": spec["country"],
             "priority": spec["tier"], "curated_key": spec["key"],
             "curated_order": order, "curated_tier": spec["tier"],
+            "af_id": _CURATED_AF_IDS.get(spec["key"]),
         })
         if not item.get("all_seasons"):
             item["all_seasons"] = [item.get("current_season") or date.today().year]
@@ -1496,6 +1534,7 @@ def af_normalize_fixture(fx):
             "halfTime": {"home": ht.get("home"), "away": ht.get("away")},
         },
         "goals": [],  # AF'de gol dakikaları /fixtures/events ile ayrı çekilir (canlı modda opsiyonel)
+        "_minute": (fixture.get("status") or {}).get("elapsed"),
         "_af_league_id": league.get("id"),
         "_af_league_name": league.get("name"),
         "_af_country": league.get("country"),
@@ -2021,7 +2060,13 @@ def _fixture_league_meta(match):
 
 def _mark_curated_fixture(match):
     name, country = _fixture_league_meta(match)
-    spec = _curated_spec_for_league(name, country)
+    if match.get("_curated_key"):
+        return match
+    if match.get("_af_league_id"):
+        key = _AF_ID_TO_CURATED.get(match["_af_league_id"])
+        spec = next((x for x in _CURATED_LEAGUE_SPECS if x["key"] == key), None)
+    else:
+        spec = _curated_spec_for_league(name, country)
     if not spec:
         return None
     match["_curated_key"] = spec["key"]
@@ -2032,34 +2077,223 @@ def _mark_curated_fixture(match):
     return match
 
 
+# ══════════════════════════════════════════════════════════════════
+# ANAHTARSIZ KAYNAKLAR — ESPN (fikstür, canlı, geçmiş) ve OpenLigaDB (3. Liga)
+# ══════════════════════════════════════════════════════════════════
+ESPN_BASE = "https://site.api.espn.com/apis/site/v2/sports/soccer"
+# TFF 1. Lig, 3. Liga, Belçika 2, İsviçre, Polonya ve Güney Kore ESPN'de yoktur.
+_ESPN_CODES = {
+    "tr_superlig": "tur.1", "eng_premier": "eng.1", "eng_championship": "eng.2", "eng_leagueone": "eng.3",
+    "eng_leaguetwo": "eng.4", "eng_national": "eng.5", "uefa_cl": "uefa.champions", "uefa_el": "uefa.europa",
+    "uefa_ecl": "uefa.europa.conf", "fr_ligue1": "fra.1", "fr_ligue2": "fra.2", "es_laliga": "esp.1",
+    "es_laliga2": "esp.2", "it_seriea": "ita.1", "it_serieb": "ita.2", "de_bundesliga": "ger.1",
+    "de_bundesliga2": "ger.2", "nl_eredivisie": "ned.1", "nl_eerste": "ned.2", "be_proleague": "bel.1",
+    "sco_premiership": "sco.1", "sco_champ": "sco.2", "at_bundesliga": "aut.1", "dk_superliga": "den.1",
+    "no_eliteserien": "nor.1", "gr_superleague": "gre.1", "ru_premier": "rus.1", "au_aleague": "aus.1",
+    "jp_j1": "jpn.1", "cn_superleague": "chn.1", "pt_primeira": "por.1", "se_allsvenskan": "swe.1",
+}
+
+
+def _match_datetime(value):
+    """Kaynak saatini Türkiye saatine çevirir (kaynaklar UTC veya +03:00 döndürebilir)."""
+    import datetime as _dt
+    try:
+        d = _dt.datetime.fromisoformat(str(value or "").replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if d.tzinfo is None:
+        d = d.replace(tzinfo=_dt.timezone.utc)
+    return d.astimezone(_dt.timezone(_dt.timedelta(hours=3)))
+
+
+def _espn_halftime(comp, sides, final):
+    """İY skoru: devre skorları varsa onlardan, yoksa gol dakikalarından.
+    Golleri toplamı maç skoruyla tutmuyorsa None döner (yanlış İY üretmez)."""
+    lines = [sides[x].get("linescores") or [] for x in ("home", "away")]
+    try:
+        if all(len(x) >= 2 for x in lines):
+            return int(float(lines[0][0]["value"])), int(float(lines[1][0]["value"]))
+    except (KeyError, TypeError, ValueError):
+        pass
+    if final == (0, 0):
+        return 0, 0
+    ids = [str((sides[x].get("team") or {}).get("id")) for x in ("home", "away")]
+    total, first = [0, 0], [0, 0]
+    for ev in comp.get("details") or []:
+        if not ev.get("scoringPlay") or ev.get("shootout"):
+            continue
+        team = str((ev.get("team") or {}).get("id"))
+        minute = re.match(r"\d+", str((ev.get("clock") or {}).get("displayValue") or ""))
+        if team not in ids or not minute:
+            return None, None
+        i = ids.index(team)
+        total[i] += 1
+        if int(minute.group()) <= 45:
+            first[i] += 1
+    return tuple(first) if tuple(total) == final else (None, None)
+
+
+def _espn_normalize(ev, key=None):
+    try:
+        comp = ev["competitions"][0]
+        sides = {c["homeAway"]: c for c in comp["competitors"]}
+        home, away = sides["home"], sides["away"]
+        status = ev.get("status") or comp.get("status") or {}
+        typ = status.get("type") or {}
+    except (KeyError, IndexError, TypeError):
+        return None
+    name, state = str(typ.get("name", "")), typ.get("state")
+    if any(x in name for x in ("POSTPONED", "CANCELED", "ABANDONED", "SUSPENDED")):
+        st_name = "POSTPONED" if "POSTPONED" in name else "CANCELLED"
+    elif state == "pre":
+        st_name = "SCHEDULED"
+    elif state == "in":
+        st_name = "PAUSED" if "HALFTIME" in name else "IN_PLAY"
+    else:
+        st_name = "FINISHED" if typ.get("completed") else "CANCELLED"
+
+    def goals(c):
+        v = c.get("score")
+        v = v.get("value") if isinstance(v, dict) else v
+        try:
+            return int(float(v))
+        except (TypeError, ValueError):
+            return None
+    fh, fa = (goals(home), goals(away)) if st_name in ("FINISHED", "IN_PLAY", "PAUSED") else (None, None)
+    if st_name == "FINISHED" and None in (fh, fa):
+        return None
+    period = status.get("period") or 0
+    hh = ha = None
+    if fh is not None and fa is not None:
+        if st_name == "FINISHED" or period >= 2:
+            hh, ha = _espn_halftime(comp, sides, (fh, fa))
+        else:
+            hh, ha = fh, fa
+    clock = re.match(r"\d+", str(status.get("displayClock") or ""))
+    spec = next((x for x in _CURATED_LEAGUE_SPECS if x["key"] == key), {})
+    team = lambda c: {"id": str((c.get("team") or {}).get("id")), "name": (c.get("team") or {}).get("displayName", "?")}
+    return {
+        "id": f"espn-{ev.get('id')}", "utcDate": ev.get("date", ""), "status": st_name,
+        "homeTeam": team(home), "awayTeam": team(away),
+        "score": {"fullTime": {"home": fh, "away": fa}, "halfTime": {"home": hh, "away": ha}},
+        "goals": [], "_source": "espn", "_minute": int(clock.group()) if clock and state == "in" else None,
+        "_league_name": spec.get("name", ""), "_league_country": spec.get("country", ""),
+    }
+
+
+def _espn_get(path, params=None, key=None):
+    r = requests.get(f"{ESPN_BASE}/{path}", params=params or {}, timeout=20)
+    r.raise_for_status()
+    return [m for m in (_espn_normalize(e, key) for e in r.json().get("events") or []) if m]
+
+
+@st.cache_data(ttl=45, show_spinner=False)
+def _espn_scoreboard(key, first, last):
+    return _espn_get(f"{_ESPN_CODES[key]}/scoreboard", {"dates": f"{first}-{last}", "limit": 400}, key)
+
+
+def espn_day(dt, keys):
+    """Verilen liglerin o günkü (Türkiye saati) maçları; ligler paralel sorgulanır."""
+    import datetime as _dt
+    from concurrent.futures import ThreadPoolExecutor
+    day = _dt.date.fromisoformat(str(dt)[:10])
+    first, last = ((day + _dt.timedelta(days=x)).strftime("%Y%m%d") for x in (-1, 1))
+
+    def one(key):
+        try:
+            return _espn_scoreboard(key, first, last), None
+        except Exception as exc:
+            code = getattr(getattr(exc, "response", None), "status_code", None)
+            return [], f"{key}: " + (f"HTTP {code}" if code else type(exc).__name__)
+    keys = [k for k in keys if k in _ESPN_CODES]
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        results = list(pool.map(one, keys))
+    rows = []
+    for found, _err in results:
+        for m in found:
+            when = _match_datetime(m["utcDate"])
+            if when and when.date() == day:
+                rows.append(m)
+    errors = [e for _r, e in results if e]
+    if keys:
+        _record_provider_diagnostic("ESPN", f"{len(rows)} maç" if not errors else f"{len(errors)} lig alınamadı",
+                                    ", ".join(errors[:6]))
+    return rows
+
+
+@st.cache_data(ttl=3600, show_spinner=False)
+def espn_team_matches(team_id):
+    """Takımın tüm turnuvalardaki bitmiş maçları (Avrupa kupaları ve yeni yükselen takımlar için)."""
+    rows = [m for m in _espn_get(f"all/teams/{team_id}/schedule") if m["status"] == "FINISHED"]
+    return sorted(rows, key=lambda m: m["utcDate"], reverse=True)
+
+
+@st.cache_data(ttl=300, show_spinner=False)
+def _openliga_season(season):
+    """Almanya 3. Liga: fikstür + gerçek İY skorları."""
+    r = requests.get(f"https://api.openligadb.de/getmatchdata/bl3/{season}", timeout=25)
+    r.raise_for_status()
+    out = []
+    for x in r.json() or []:
+        res = {y.get("resultTypeID"): y for y in x.get("matchResults") or []}
+        done = bool(x.get("matchIsFinished"))
+        ft, ht = (res.get(2) or {}) if done else {}, (res.get(1) or {}) if done else {}
+        if done and ft.get("pointsTeam1") is None:
+            continue
+        when = str(x.get("matchDateTimeUTC") or "")
+        team = lambda t: {"id": str((t or {}).get("teamId")), "name": (t or {}).get("teamName", "?")}
+        out.append({
+            "id": f"ol-{x.get('matchID')}", "utcDate": when, "status": "FINISHED" if done else "SCHEDULED",
+            "homeTeam": team(x.get("team1")), "awayTeam": team(x.get("team2")),
+            "score": {"fullTime": {"home": ft.get("pointsTeam1"), "away": ft.get("pointsTeam2")},
+                      "halfTime": {"home": ht.get("pointsTeam1"), "away": ht.get("pointsTeam2")}},
+            "goals": [], "_source": "openliga", "_league_name": "3. Liga", "_league_country": "Germany"})
+    return out
+
+
+def openliga_day(dt):
+    day = date.fromisoformat(str(dt)[:10])
+    try:
+        rows = _openliga_season(day.year if day.month >= 7 else day.year - 1)
+    except Exception as exc:
+        _record_provider_diagnostic("OpenLigaDB", type(exc).__name__, "3. Liga")
+        return []
+    out = []
+    for m in rows:
+        when = _match_datetime(m["utcDate"])
+        if when and when.date() == day:
+            out.append(m)
+    return out
+
+
+def _same_fixture(a, b):
+    """İki kaynaktaki kayıt aynı maç mı? (takım adları kaynaklar arasında farklı yazılabilir)"""
+    ta, tb = _match_datetime(a.get("utcDate")), _match_datetime(b.get("utcDate"))
+    if ta and tb and abs((ta - tb).total_seconds()) > 20 * 3600:
+        return False
+    return all(match_team_name(a[x]["name"], [b[x]["name"]]) for x in ("homeTeam", "awayTeam"))
+
+
 def _merge_curated_fixture_rows(af_rows, hl_rows):
-    """Combine curated AF/Highlightly fixtures while preferring AF IDs on duplicates."""
-    by_key = {}
+    """Kaynakları birleştirir; aynı maç bir kez kalır, önce gelen kaynağın ID'leri korunur."""
+    kept = {}
     for raw in list(af_rows or []) + list(hl_rows or []):
         if not isinstance(raw, dict):
             continue
         row = dict(raw)
         if not _mark_curated_fixture(row):
             continue
-        home = _league_search_key((row.get("homeTeam") or {}).get("name", ""))
-        away = _league_search_key((row.get("awayTeam") or {}).get("name", ""))
-        day = str(row.get("utcDate", ""))[:10]
-        key = (day, home, away, row.get("_curated_key"))
-        if key not in by_key:
-            by_key[key] = row
-        else:
-            existing = by_key[key]
-            # Keep API-Football IDs if either source produced the same event.
-            if row.get("_source") == "af" and existing.get("_source") != "af":
-                for k, v in existing.items():
-                    if k.startswith("_hl_") and v is not None:
-                        row.setdefault(k, v)
-                by_key[key] = row
-            else:
-                for k, v in row.items():
-                    if k.startswith("_af_") and v is not None:
-                        existing.setdefault(k, v)
-    rows = list(by_key.values())
+        group = kept.setdefault(row["_curated_key"], [])
+        twin = next((x for x in group if _same_fixture(x, row)), None)
+        if twin is None:
+            group.append(row)
+            twin = row
+        if row.get("_source") == "espn":
+            twin["_espn_ids"] = (row["homeTeam"]["id"], row["awayTeam"]["id"])
+        for k, v in row.items():
+            if k.startswith(("_hl_", "_af_")) and v is not None:
+                twin.setdefault(k, v)
+    rows = [x for group in kept.values() for x in group]
     rows.sort(key=lambda m: (m.get("_curated_order", 999), m.get("utcDate", ""),
                              (m.get("homeTeam") or {}).get("name", "")))
     return rows
@@ -2078,47 +2312,26 @@ def _source_tag_from_label(label):
     return None
 
 
-def _complete_missing_leagues(af_key, dt, lim, league_index, existing_rows, time_budget=100.0):
-    """'Tüm Ligler' toplu sorguları bazı ligleri kaçırırsa, her eksik ligi TEK LİG yoluyla
-    (kullanıcının tek tek seçtiğinde çalışan akışla) ayrı ayrı çeker ve sonuçları birleştirir."""
-    have = {r.get("_curated_key") for r in (existing_rows or [])}
-    try:
-        items = _build_curated_league_index(league_index or [])
-    except Exception:
-        items = []
-    out, used, started = [], [], time.time()
-    for item in items:
-        key = item.get("curated_key")
-        if not key or key in have:
-            continue
+def _complete_missing_leagues(dt, existing_rows, time_budget=90.0):
+    """Toplu sorguda olmayan her lig için TEK, ucuz bir Highlightly sorgusu (kota yakmaz)."""
+    if not (HIGHLIGHTLY_KEY or RAPIDAPI_KEY):
+        return []
+    have = {r.get("_curated_key") for r in existing_rows}
+    out, started = [], time.time()
+    for spec in _CURATED_LEAGUE_SPECS:
+        if spec["key"] in have or spec["key"] in _ESPN_CODES or spec["key"] == "de_3liga":
+            continue  # anahtarsız kaynaklar bu ligi zaten sorguladı
         if time.time() - started > time_budget:
-            _record_provider_diagnostic("Lig tamamlama", "süre sınırına ulaşıldı", "kalan ligler atlandı")
             break
-        saved = list(_PROVIDER_DIAGNOSTICS)  # iç çağrı tanı listesini sıfırlar; geri yükle
-        try:
-            rows, label, _hint, _meta = get_matches_for_selection(
-                af_key, False, item.get("af_id"), item.get("current_season"), item.get("fd_code"),
-                dt, lim, league_index, league_name=item.get("league_name"),
-                country_name=item.get("country"), highlightly_id=item.get("highlightly_id"),
-                ninjas_code=item.get("ninjas_code"))
-        except Exception:
-            rows, label = [], ""
-        finally:
-            _PROVIDER_DIAGNOSTICS[:] = saved
-        if not rows:
-            continue
-        tag = _source_tag_from_label(label)
+        hl_name = {"au_aleague": "A-League", "tr_superlig": "Süper Lig", "tr_1lig": "1. Lig", "tr_2lig": "2. Lig",
+                   "ch_superleague": "Super League"}.get(spec["key"], spec["name"])
+        rows = highlightly_fixtures(HIGHLIGHTLY_KEY or RAPIDAPI_KEY, dt, _rapid_key=RAPIDAPI_KEY,
+                                    league_name=hl_name, country_name=spec["country"])
         for r in rows:
-            r = dict(r)
-            if tag and not r.get("_source"):
-                r["_source"] = tag
-            r["_curated_league_name"] = item.get("league_name")
-            r["_curated_country"] = item.get("country")
-            out.append(r)
-        used.append(str(label))
-    if out:
-        _record_provider_diagnostic("Lig tamamlama", "başarılı", f"{len(out)} maç tek tek lig sorgusuyla eklendi")
-    return out, used
+            marked = _mark_curated_fixture(dict(r))
+            if marked and marked["_curated_key"] == spec["key"] and marked.get("status") in ("SCHEDULED", "POSTPONED"):
+                out.append(marked)
+    return out
 
 
 def get_matches_for_selection(af_key, sel_all_leagues, sel_af_id, sel_season_year,
@@ -2193,16 +2406,23 @@ def get_matches_for_selection(af_key, sel_all_leagues, sel_af_id, sel_season_yea
         # ve kendi kaynak işaretini korur (form/H2H başka API ID'siyle karışmaz).
         combined = _merge_curated_fixture_rows(af_rows + ninja_rows, hl_rows)
         # Toplu sorgu bazı ligleri kaçırdıysa eksik ligleri tek tek (tek lig akışıyla) tamamla.
-        extra_rows, extra_labels = _complete_missing_leagues(af_key, dt, lim, league_index, combined)
-        if extra_rows:
-            combined = _merge_curated_fixture_rows(combined, extra_rows)
+        _open = ("SCHEDULED", "POSTPONED")
+        espn_rows = [m for m in espn_day(dt, [x["key"] for x in _CURATED_LEAGUE_SPECS]) if m["status"] in _open]
+        open_rows = [m for m in openliga_day(dt) if m["status"] in _open]
+        combined = _merge_curated_fixture_rows(combined, espn_rows + open_rows)
+        extra_labels = (["ESPN"] if espn_rows else []) + (["OpenLigaDB"] if open_rows else [])
+        if not af_rows:  # API-Football toplu sorgusu boşsa eksik ligleri tek tek dene
+            extra_rows = _complete_missing_leagues(dt, combined)
+            if extra_rows:
+                combined = _merge_curated_fixture_rows(combined, extra_rows)
+                extra_labels.append("Highlightly")
         if combined:
             source_names = []
             if af_rows and not _af_is_suspended(af_key): source_names.append("API-Football")
             if hl_rows: source_names.append("Highlightly")
             if ninja_rows: source_names.append("API Ninjas")
             for _lbl in extra_labels:
-                for _nm in ("API-Football", "Highlightly", "API Ninjas", "football-data.org"):
+                for _nm in ("API-Football", "Highlightly", "API Ninjas", "football-data.org", "ESPN", "OpenLigaDB"):
                     if _nm in _lbl and _nm not in source_names:
                         source_names.append(_nm)
             return combined[:lim], "ÇOKLU KAYNAK: " + " + ".join(source_names), None, {}
@@ -2242,6 +2462,13 @@ def get_matches_for_selection(af_key, sel_all_leagues, sel_af_id, sel_season_yea
         resolved_af_id, resolved_season = af_lookup_league(af_key, league_name, country_name, dt)
     elif af_key and _af_is_suspended(af_key):
         _record_provider_diagnostic("API-Football", "hesap askıda — atlandı")
+
+    if af_key and resolved_af_id and not _af_is_suspended(af_key):
+        day = [fx for fx in af_fixtures_by_date(af_key, dt)
+               if (fx.get("league") or {}).get("id") == resolved_af_id
+               and fx["fixture"]["status"]["short"] in ("NS", "TBD", "PST")]
+        if day:
+            return [af_normalize_fixture(fx) for fx in day[:lim]], "API-Football", None, {}
 
     # 1) API-Football: sezonlu, sezonsuz ve tarih aralıklı sorgu.
     if af_key and resolved_af_id and not _af_is_suspended(af_key):
@@ -2340,6 +2567,14 @@ def get_matches_for_selection(af_key, sel_all_leagues, sel_af_id, sel_season_yea
         except Exception as exc:
             _record_provider_diagnostic("football-data.org", type(exc).__name__)
 
+    # 5) Anahtarsız kaynaklar
+    spec = _curated_spec_for_league(league_name or "", country_name or "")
+    _key = spec["key"] if spec else None
+    for rows, label in ((espn_day(dt, [_key]), "ESPN"), (openliga_day(dt) if _key == "de_3liga" else [], "OpenLigaDB")):
+        rows = [m for m in rows if m["status"] in ("SCHEDULED", "POSTPONED")]
+        if rows:
+            return rows[:lim], label, None, {}
+
     hint = (
         f"{dt} tarihinde {league_name or 'seçilen lig'} için maç bulunamadı veya veri kaynaklarından veri alınamadı. "
         "Sofascore 403 hatası artık zorunlu kaynak değil; diğer kaynaklar bağımsız deneniyor.\n\n"
@@ -2357,6 +2592,10 @@ def get_team_matches_dispatch(af_key, team_id, n, source):
     KAYNAĞA ait bir ID'dir, farklı bir kaynağın fonksiyonuna asla
     verilmez (önceki hatanın tekrarını önler).
     """
+    if source == "espn":
+        return espn_team_matches(team_id)[:n]
+    if source == "openliga":
+        return []
     if source == "af" and af_key:
         raw = af_team_fixtures(af_key, team_id, n)
         norm = [af_normalize_fixture(fx) for fx in raw]
@@ -2376,6 +2615,8 @@ def get_team_matches_dispatch(af_key, team_id, n, source):
 
 def get_h2h_dispatch(af_key, source, team1_id, team2_id, mid, n):
     """Aynı ID-uzayı düzeltmesi — bkz. get_team_matches_dispatch."""
+    if source in ("espn", "openliga"):
+        return []  # bu kaynakların ID'leri başka sağlayıcıya gönderilmez
     if source == "af" and af_key:
         raw = af_h2h_fixtures(af_key, team1_id, team2_id, n)
         norm = [af_normalize_fixture(fx) for fx in raw]
@@ -2396,6 +2637,8 @@ def get_h2h_dispatch(af_key, source, team1_id, team2_id, mid, n):
 def get_standings_dispatch(af_key, source, sel_af_id, sel_season_year, sel_code,
                            sofa_meta=None, highlightly_id=None, ninjas_code=None):
     """Kaynak bazlı puan durumu; sağlayıcılar arası takım ID'leri karıştırılmaz."""
+    if source in ("espn", "openliga"):
+        return []  # bu kaynakların ID'leri başka sağlayıcıya gönderilmez
     if source == "af" and af_key and sel_af_id:
         return af_standings_norm(af_key, sel_af_id, sel_season_year)
     if source == "highlightly" and highlightly_id and (HIGHLIGHTLY_KEY or RAPIDAPI_KEY):
@@ -2415,6 +2658,8 @@ def get_standings_dispatch(af_key, source, sel_af_id, sel_season_year, sel_code,
 
 def get_scorers_dispatch(af_key, source, sel_af_id, sel_season_year, sel_code, sofa_meta=None):
     """Aynı ID-uzayı düzeltmesi — kaynak ne ise SADECE o kaynak kullanılır."""
+    if source in ("espn", "openliga"):
+        return []  # bu kaynakların ID'leri başka sağlayıcıya gönderilmez
     if source == "af" and af_key and sel_af_id:
         return af_topscorers_norm(af_key, sel_af_id, sel_season_year)
     if source == "sofa" and sofa_meta:
@@ -2425,6 +2670,230 @@ def get_scorers_dispatch(af_key, source, sel_af_id, sel_season_year, sel_code, s
     if sel_code:
         return api_scorers(sel_code)
     return []
+
+
+# ══════════════════════════════════════════════════════════════════
+# LİG GEÇMİŞİ — lig başına tek indirme ile form + gerçek İY skorları
+# ══════════════════════════════════════════════════════════════════
+_CSV_HT = {"tr_superlig":"T1","eng_premier":"E0","eng_championship":"E1","eng_leagueone":"E2","eng_leaguetwo":"E3",
+ "eng_national":"EC","sco_premiership":"SC0","sco_champ":"SC1","de_bundesliga":"D1","de_bundesliga2":"D2",
+ "it_seriea":"I1","it_serieb":"I2","es_laliga":"SP1","es_laliga2":"SP2","fr_ligue1":"F1","fr_ligue2":"F2",
+ "nl_eredivisie":"N1","be_proleague":"B1","pt_primeira":"P1","gr_superleague":"G1"}
+_CSV_FT = {"at_bundesliga":"AUT","dk_superliga":"DNK","ch_superleague":"SWZ","no_eliteserien":"NOR",
+ "pl_ekstraklasa":"POL","ru_premier":"RUS","jp_j1":"JPN","cn_superleague":"CHN","se_allsvenskan":"SWE"}
+
+
+def _hist_row(date_s, home, away, fh, fa, hh=None, ha=None, hid=None, aid=None):
+    return {"status": "FINISHED", "utcDate": date_s,
+            "homeTeam": {"id": hid, "name": home}, "awayTeam": {"id": aid, "name": away},
+            "score": {"fullTime": {"home": fh, "away": fa}, "halfTime": {"home": hh, "away": ha}}}
+
+
+def _int_or_none(v):
+    try:
+        return int(float(v))
+    except (TypeError, ValueError):
+        return None
+
+
+def _csv_history(key):
+    import io, csv, datetime as _dt
+    today = date.today()
+    start = today.year if today.month >= 7 else today.year - 1
+    if key in _CSV_HT:
+        urls = [f"https://www.football-data.co.uk/mmz4281/{y % 100:02d}{(y + 1) % 100:02d}/{_CSV_HT[key]}.csv"
+                for y in (start, start - 1)]
+    elif key in _CSV_FT:
+        urls = [f"https://www.football-data.co.uk/new/{_CSV_FT[key]}.csv"]
+    else:
+        return []
+    out = []
+    for url in urls:
+        r = requests.get(url, timeout=20)
+        if r.status_code != 200:
+            continue
+        text = r.content.decode("utf-8-sig", errors="replace")
+        for x in csv.DictReader(io.StringIO(text)):
+            d = None
+            for fmt in ("%d/%m/%Y", "%d/%m/%y"):
+                try:
+                    d = _dt.datetime.strptime(x.get("Date", ""), fmt).date()
+                    break
+                except ValueError:
+                    pass
+            fh = _int_or_none(x.get("FTHG") or x.get("HG"))
+            fa = _int_or_none(x.get("FTAG") or x.get("AG"))
+            if d is None or fh is None or fa is None or (today - d).days > 550:
+                continue
+            out.append(_hist_row(d.isoformat(), x.get("HomeTeam") or x.get("Home"),
+                                 x.get("AwayTeam") or x.get("Away"), fh, fa,
+                                 _int_or_none(x.get("HTHG")), _int_or_none(x.get("HTAG"))))
+    return out
+
+
+@st.cache_data(ttl=21600, show_spinner=False)
+def _history_fetch(tag, key, _af_key, _hl_id):
+    """Tek kaynaktan lig geçmişi. Boş sonuçta hata fırlatır ki geçici hata önbelleğe alınmasın."""
+    import datetime as _dt
+    from concurrent.futures import ThreadPoolExecutor
+    today = date.today()
+    start = today.year if today.month >= 7 else today.year - 1
+    rows = []
+    if tag == "csv":
+        rows = _csv_history(key)
+    elif tag == "openliga":
+        for season in (start, start - 1):
+            rows += [m for m in _openliga_season(season) if m["status"] == "FINISHED"]
+    elif tag == "espn":
+        spans = [(today - _dt.timedelta(days=60 * i + 59), today - _dt.timedelta(days=60 * i)) for i in range(7)]
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            parts = pool.map(lambda x: _espn_scoreboard(key, x[0].strftime("%Y%m%d"), x[1].strftime("%Y%m%d")), spans)
+            rows = list({m["id"]: m for part in parts for m in part if m["status"] == "FINISHED"}.values())
+    elif tag == "af":
+        for season in (today.year, today.year - 1):
+            r = requests.get(f"{AF_BASE}/fixtures", headers={"x-apisports-key": _af_key},
+                             params={"league": _CURATED_AF_IDS[key], "season": season}, timeout=30)
+            payload = r.json() if r.status_code == 200 else {"errors": f"HTTP {r.status_code}"}
+            if payload.get("errors"):
+                raise LookupError(str(payload["errors"])[:160])
+            rows += [m for m in map(af_normalize_fixture, payload.get("response") or []) if m["status"] == "FINISHED"]
+            if len(rows) >= 100:
+                break
+    elif tag == "highlightly":
+        for season in (today.year, today.year - 1):
+            for offset in range(0, 500, 100):
+                page = _hl_list(_hl_request("matches", {"leagueId": int(_hl_id), "season": season,
+                                                        "limit": 100, "offset": offset}))
+                rows += [m for m in map(_hl_normalize_match, page) if m["status"] == "FINISHED"]
+                if len(page) < 100:
+                    break
+            if len(rows) >= 100:
+                break
+    if not rows:
+        raise LookupError("boş")
+    return rows
+
+
+def _history_tags(key, hl_id):
+    """Önce gerçek İY skoru veren ve kota harcamayan kaynaklar."""
+    tags = []
+    if key in _CSV_HT: tags.append("csv")
+    if key == "de_3liga": tags.append("openliga")
+    if AF_KEY_DEFAULT and key in _CURATED_AF_IDS and not _af_is_suspended(AF_KEY_DEFAULT): tags.append("af")
+    if key in _ESPN_CODES: tags.append("espn")
+    if key in _CSV_FT: tags.append("csv")
+    if hl_id and (HIGHLIGHTLY_KEY or RAPIDAPI_KEY): tags.append("highlightly")
+    return tags
+
+
+def league_history(tag, key, hl_id=None):
+    failed = st.session_state.setdefault("_hist_failed", set())
+    if (tag, key) in failed or (tag, "*") in failed:
+        return []
+    try:
+        return _history_fetch(tag, key, AF_KEY_DEFAULT, hl_id)
+    except Exception as exc:
+        failed.add((tag, key))
+        if tag == "af" and any(x in str(exc).lower() for x in ("plan", "limit", "429", "token")):
+            failed.add(("af", "*"))  # plan/kota hatası her ligde aynıdır; kalan istekleri harcama
+        _record_provider_diagnostic(f"Geçmiş ({tag})", type(exc).__name__, f"{key} {str(exc)[:100]}")
+        return []
+
+
+def _team_tokens(name):
+    import unicodedata
+    t = str(name or "").replace("ı", "i").replace("ø", "o").replace("ł", "l")
+    t = unicodedata.normalize("NFKD", t).encode("ascii", "ignore").decode().lower().replace("'", "")
+    alias = {"nottm": "nottingham", "utd": "united", "weds": "wednesday", "man": "manchester",
+             "ath": "athletic", "atletico": "athletic", "st": "saint", "sg": "saint germain", "psg": "paris saint germain",
+             "mgladbach": "monchengladbach", "buyuksehyr": "basaksehir", "sp": "sporting", "munich": "munchen", "qpr": "queens park rangers", "wolves": "wolverhampton", "spurs": "tottenham"}
+    words = " ".join(alias.get(w, w) for w in re.findall(r"[a-z0-9]+", t)).split()
+    words = {"athletic club": "athletic bilbao", "sporting cp": "sporting lisbon",
+             "paris fc": "parisfc"}.get(" ".join(words), " ".join(words)).split()
+    return [w for w in words if w not in ("fc", "afc", "sc", "cf", "fk", "sk", "if", "bk", "ac", "as")]
+
+
+def match_team_name(name, candidates):
+    """Geçmiş veride takımı bulur; belirsizse None döner (yanlış takımla eşleştirmez)."""
+    import difflib
+    want = _team_tokens(name)
+    table = {c: _team_tokens(c) for c in candidates if c}
+    exact = [c for c, t in table.items() if t == want]
+    if exact:
+        return exact[0]
+    def covers(a, b):
+        return bool(a) and all(any(y.startswith(x) or x == y for y in b) for x in a)
+    partial = [c for c, t in table.items() if covers(t, want) or covers(want, t)]
+    if len(partial) == 1:
+        return partial[0]
+    joined = {" ".join(t): c for c, t in table.items()}
+    close = difflib.get_close_matches(" ".join(want), list(joined), n=2, cutoff=0.84)
+    return joined[close[0]] if len(close) == 1 else None
+
+
+def team_history(rows, team_name, tid, source, before, n):
+    """Takımın maçları; takım kimliği tid olarak yeniden yazılır."""
+    names = {m[s]["name"] for m in rows for s in ("homeTeam", "awayTeam")}
+    by_id = source is not None and any(tid in (m["homeTeam"]["id"], m["awayTeam"]["id"]) for m in rows)
+    found = None if by_id else match_team_name(team_name, names)
+    out = []
+    for m in rows:
+        if str(m.get("utcDate", ""))[:10] >= before:
+            continue
+        for side in ("homeTeam", "awayTeam"):
+            if (by_id and m[side]["id"] == tid) or (found and m[side]["name"] == found):
+                out.append(dict(m, **{side: dict(m[side], id=tid)}))
+    out.sort(key=lambda m: m["utcDate"], reverse=True)
+    return out[:n]
+
+
+def _ht_count(rows):
+    return sum(1 for m in rows if (m.get("score", {}).get("halfTime") or {}).get("home") is not None)
+
+
+def _row_quality(rows):
+    return min(len(rows), 5), min(_ht_count(rows), 5), len(rows)
+
+
+def collect_match_history(key, hl_id, match, source, before, n, n_h2h):
+    """İki takımın son maçları + aralarındaki maçlar + lig ortalaması.
+    Kaynaklar sırayla denenir; iki takım için de 5 maç ve 5 gerçek İY skoru bulununca durur."""
+    teams = [(match[x]["name"], match[x]["id"]) for x in ("homeTeam", "awayTeam")]
+    best, h2h, averages = [[], []], [], None
+    for tag in (_history_tags(key, hl_id) if key else []):
+        rows = league_history(tag, key, hl_id)
+        past = [m for m in rows if str(m.get("utcDate", ""))[:10] < before]
+        if averages is None and len(past) >= 20:
+            averages = tuple(sum(m["score"]["fullTime"][x] for m in past) / len(past) for x in ("home", "away"))
+        for i, (name, tid) in enumerate(teams):
+            found = team_history(rows, name, tid, source if tag == source else None, before, n)
+            if _row_quality(found) > _row_quality(best[i]):
+                best[i] = found
+        mine = team_history(rows, teams[0][0], teams[0][1], source if tag == source else None, before, 200)
+        pair = [m for m in mine if match_team_name(
+            teams[1][0], [m[x]["name"] for x in ("homeTeam", "awayTeam") if m[x]["id"] != teams[0][1]])][:n_h2h]
+        if len(pair) > len(h2h):
+            h2h = pair
+        if all(_row_quality(x)[:2] == (5, 5) for x in best):
+            break
+    return best, h2h, averages
+
+
+def espn_team_rows(espn_id, tid, before, n):
+    """Lig geçmişinde bulunamayan takım: ESPN'deki tüm turnuva maçları."""
+    try:
+        rows = espn_team_matches(espn_id)
+    except Exception:
+        return []
+    return [dict(m, **{x: dict(m[x], id=tid) for x in ("homeTeam", "awayTeam") if m[x]["id"] == str(espn_id)})
+            for m in rows if str(m["utcDate"])[:10] < before][:n]
+
+
+def fallback_xg(team_form, opponent_form, averages, is_home):
+    """Formu olmayan takım için lig ortalaması; formu olan tarafın gerçek verisi kullanılır."""
+    base = (averages or (1.45, 1.15))[0 if is_home else 1]
+    values = [team_form.get("avg_gf") if team_form else base, opponent_form.get("avg_gc") if opponent_form else base]
+    return round(max(0.25, min(4.5, sum(values) / 2)), 3)
 
 
 # ══════════════════════════════════════════════════════════════════
@@ -2554,6 +3023,7 @@ with st.sidebar:
             "hollanda": ("netherlands",),
             "portekiz": ("portugal",),
         }
+        alias_terms.update({_league_search_key(tr): (_league_search_key(en),) for en, tr in _TR_COUNTRY.items()})
         terms = (q_norm,) + alias_terms.get(q_norm, ()) if q_norm else ()
         filtered_leagues = [l for l in league_index if not terms or any(
             term in _league_search_key(l.get("league_name", ""))
@@ -2569,7 +3039,7 @@ with st.sidebar:
             flag = lg.get("country_flag") or "🏳️"
             tier = {0: "ANA LİG", 1: "2. LİG / ALT LİG", 2: "3. LİG", 3: "KUPA", 4: "KADINLAR"}.get(int(lg.get("priority", 2)), "LİG")
             quality = f" · AF %{float(lg.get('data_quality') or 0):.0f}" if lg.get("af_id") else ""
-            return f"{flag} {lg.get('league_name', 'Bilinmeyen Lig')} — {lg.get('country', 'Bilinmeyen ülke')} · {tier}{quality}"
+            return f"{flag} {lg.get('league_name', 'Bilinmeyen Lig')} — {_TR_COUNTRY.get(lg.get('country'), lg.get('country', ''))} · {tier}{quality}"
 
         league_option_labels = [_league_option_text(lg) for lg in filtered_leagues]
         # Çok büyük listede Streamlit selectbox'ı kullanılabilir tut; arama ile tüm kataloğa erişim sürer.
@@ -2628,7 +3098,7 @@ with st.sidebar:
 
     st.caption("⚠️ API istek kotası sağlayıcı planına bağlıdır. Hedef liglerin tamamını birlikte analiz etmek çok sayıda takım-formu ve H2H sorgusu oluşturabilir; gerekirse Maks Maç sayısını düşür.")
     sel_date  = st.date_input("Tarih", value=date.today())
-    max_match = st.slider("Maks Maç", 1, 250, 250, help="Hedef liglerin seçilen tarihte bulunan maçlarını mümkün olduğunca tamamını analiz eder. Çok yüksek sayı analiz süresini ve API isteklerini artırır.")
+    max_match = st.slider("Maks Maç", 1, 1000, 600, help="Hedef liglerin seçilen tarihte bulunan maçlarını mümkün olduğunca tamamını analiz eder. Çok yüksek sayı analiz süresini ve API isteklerini artırır.")
     n_form    = st.slider("Form Maç Sayısı", 5, 15, 10)
     n_h2h     = st.slider("H2H Maç Sayısı", 4, 10, 6)
     groq_model = st.selectbox(
@@ -2801,6 +3271,63 @@ def api_live_matches(code=None):
         live.append(m)
 
     return live
+
+def live_matches_all(league_key=None):
+    """Seçili ligdeki (veya tüm hedef liglerdeki) canlı maçlar; API-Football + ESPN + Highlightly + football-data.org."""
+    import datetime as _dt
+    _PROVIDER_DIAGNOSTICS.clear()
+    LIVE = ("IN_PLAY", "PAUSED")
+    today = _dt.datetime.now(_dt.timezone(_dt.timedelta(hours=3))).date()
+    keys = [league_key] if league_key else [x["key"] for x in _CURATED_LEAGUE_SPECS]
+    rows = []
+    if AF_KEY_DEFAULT and not _af_is_suspended(AF_KEY_DEFAULT):
+        try:
+            r = requests.get(f"{AF_BASE}/fixtures", headers={"x-apisports-key": AF_KEY_DEFAULT},
+                             params={"live": "all"}, timeout=20)
+            payload = r.json() if r.status_code == 200 else {}
+            if payload.get("errors"):
+                _record_provider_diagnostic("API-Football canlı", "API hatası", str(payload["errors"])[:160])
+            rows += [af_normalize_fixture(fx) for fx in payload.get("response") or []]
+        except Exception as exc:
+            _record_provider_diagnostic("API-Football canlı", type(exc).__name__)
+    af_ok = bool(rows)
+    for day in (today - _dt.timedelta(days=1), today):  # gece yarısını aşan maçlar
+        rows += espn_day(day.isoformat(), keys)
+    if not af_ok and (HIGHLIGHTLY_KEY or RAPIDAPI_KEY):  # ESPN'de olmayan ligler
+        for spec in _CURATED_LEAGUE_SPECS:
+            if spec["key"] in keys and spec["key"] in ("tr_1lig", "de_3liga", "be_challenger", "ch_superleague",
+                                                       "pl_ekstraklasa", "kr_kleague1"):
+                hl_name = {"tr_1lig": "1. Lig", "ch_superleague": "Super League"}.get(spec["key"], spec["name"])
+                rows += highlightly_fixtures(HIGHLIGHTLY_KEY or RAPIDAPI_KEY, today.isoformat(), _rapid_key=RAPIDAPI_KEY,
+                                             league_name=hl_name, country_name=spec["country"])
+    if not rows:
+        for m in api_live_matches(_CURATED_FD_CODES.get(league_key)):
+            rows.append(dict(m, _source="fdorg", _league_name=(m.get("competition") or {}).get("name", ""),
+                             _league_country=(m.get("area") or {}).get("name", "")))
+    rows = _merge_curated_fixture_rows([m for m in rows if m.get("status") in LIVE], [])
+    return [m for m in rows if m["_curated_key"] in keys]
+
+
+def live_match_context(m, n=10):
+    """Canlı maçın takım formları: maç analizindeki aynı geçmiş kaynakları."""
+    hid, aid, source = m["homeTeam"]["id"], m["awayTeam"]["id"], m.get("_source")
+    lg = next((x for x in league_index if x.get("curated_key") == m["_curated_key"]), {})
+    when = _match_datetime(m.get("utcDate"))
+    before = str(when.date() if when else date.today())
+    rows, h2h, _avg = collect_match_history(m["_curated_key"], lg.get("highlightly_id"), m, source, before, n, 6)
+    forms = []
+    for r, tid, espn_id in zip(rows, (hid, aid), m.get("_espn_ids") or (None, None)):
+        if len(r) < 5 and espn_id:
+            r = max(r, espn_team_rows(espn_id, tid, before, n), key=_row_quality)
+        if len(r) < 5:
+            r = max(r, get_team_matches_dispatch(AF_KEY_DEFAULT, tid, n, source) or [], key=_row_quality)
+        forms.append(parse_form(r, tid))
+    return forms[0], forms[1], parse_h2h(h2h, hid)
+
+
+def _live_code(m):
+    return _CURATED_FD_CODES.get(m.get("_curated_key"))
+
 
 def api_live_match_detail(match_id):
     return fd_get(f"/matches/{match_id}")
@@ -3681,7 +4208,8 @@ FD_ORG_TO_ODDSAPI = {
 
 ODDS_API_KEY = ODDS_API_KEY_DEFAULT
 
-SEASON_CODES = ["2526","2425","2324","2223","2122","2021"]
+_SEASON_START = date.today().year if date.today().month >= 7 else date.today().year - 1
+SEASON_CODES = [f"{(_SEASON_START - i) % 100:02d}{(_SEASON_START - i + 1) % 100:02d}" for i in range(6)]
 
 @st.cache_data(ttl=1800, show_spinner=False)
 def fetch_fixtures_with_odds(couk_code):
@@ -3737,7 +4265,7 @@ def fetch_fixtures_with_odds(couk_code):
     if result:
         return result
 
-    for season in ["2526","2425"]:
+    for season in SEASON_CODES[:2]:
         url = f"https://www.football-data.co.uk/mmz4281/{season}/{couk_code}.csv"
         rows = fetch_text(url)
         if rows:
@@ -3883,7 +4411,7 @@ def get_af_odds(af_key, fixture_id):
     }
 
 def get_match_odds(sel_code, odds_api_key, hn, an, auto_odds,
-                   match_date=None, af_key=None, league_name=None, country_name=None):
+                   match_date=None, af_key=None, league_name=None, country_name=None, couk_code=None):
     if not auto_odds:
         return None
 
@@ -3913,7 +4441,7 @@ def get_match_odds(sel_code, odds_api_key, hn, an, auto_odds,
                 if result:
                     return result
 
-    couk_code = FD_ORG_TO_COUK.get(sel_code)
+    couk_code = couk_code or FD_ORG_TO_COUK.get(sel_code)
     if couk_code:
         fo_key = f"fdcouk_{couk_code}"
         if fo_key not in st.session_state:
@@ -3953,6 +4481,8 @@ FD_TO_ODDSAPI_SPORT = {
 
 # Sport keys documented by The Odds API for the requested competitions.
 _ODDS_API_CURATED_SPORTS = {
+    "uefa_el":"soccer_uefa_europa_league", "pt_primeira":"soccer_portugal_primeira_liga",
+    "se_allsvenskan":"soccer_sweden_allsvenskan", "se_superettan":"soccer_sweden_superettan",
     "tr_superlig":"soccer_turkey_super_league",
     "eng_premier":"soccer_epl", "eng_championship":"soccer_efl_champ",
     "eng_leagueone":"soccer_england_league1", "eng_leaguetwo":"soccer_england_league2",
@@ -7195,7 +7725,7 @@ padding:.7rem .9rem;margin-top:10px">
     st.markdown("</div>", unsafe_allow_html=True)
     st.download_button("⬇️ Tam Analizi İndir (.txt)", data=analysis_text,
                        file_name=f"{h}_vs_{a}_{sel_date}.txt",
-                       mime="text/plain", key=f"dl_{h[:4]}_{a[:4]}")
+                       mime="text/plain", key=f"dl_{h}_{a}_{match.get('id', '')}")
 
 # ══════════════════════════════════════════════════════════════════
 # SESSION STATE
@@ -7222,7 +7752,10 @@ if app_mode == "🔴 Canlı Maçlar":
 
     lc1, lc2, lc3, lc4 = st.columns([2,2,2,2])
     with lc1:
-        live_league = st.selectbox("Lig", ["Tüm Ligler","PL","PD","BL1","SA","FL1","CL","EL","ECL"], key="live_league_sel")
+        _live_opts = {"Tüm Ligler": None}
+        _live_opts.update({f"{_TR_COUNTRY.get(x['country'], x['country'])} · {x['name']}": x["key"]
+                           for x in _CURATED_LEAGUE_SPECS})
+        live_league = st.selectbox("Lig", list(_live_opts), key="live_league_sel")
     with lc2:
         live_refresh_btn = st.button("🔄 Maçları Çek/Yenile", type="primary", use_container_width=True, key="live_refresh")
     with lc3:
@@ -7233,9 +7766,8 @@ if app_mode == "🔴 Canlı Maçlar":
     st.divider()
 
     if live_refresh_btn or live_auto:
-        code_filter = None if live_league == "Tüm Ligler" else live_league
         with st.spinner("📡 Canlı maçlar çekiliyor..."):
-            live_ms = api_live_matches(code_filter)
+            live_ms = live_matches_all(_live_opts[live_league])
 
         current_live_ids = {lm["id"] for lm in live_ms}
         for sid in [k for k in st.session_state["live_matches"] if k not in current_live_ids]:
@@ -7243,7 +7775,9 @@ if app_mode == "🔴 Canlı Maçlar":
             st.session_state["live_analyses"].pop(sid, None)
 
         if not live_ms:
-            st.info("🔴 Şu anda oynanan maç bulunamadı.")
+            st.info("🔴 Şu anda hedef liglerde oynanan maç bulunamadı.")
+            with st.expander("Kaynak durumu"):
+                st.text(_provider_diagnostic_text())
         else:
             st.success(f"✅ {len(live_ms)} canlı maç")
             for lm in live_ms:
@@ -7254,9 +7788,7 @@ if app_mode == "🔴 Canlı Maçlar":
                 laid = lm["awayTeam"]["id"]
                 fk   = f"live_form_{lhid}_{laid}"
                 if fk not in st.session_state:
-                    hff  = parse_form(api_team_matches(lhid, 8), lhid)
-                    aff  = parse_form(api_team_matches(laid, 8), laid)
-                    h2hf = parse_h2h(api_h2h(lid, 6), lhid)
+                    hff, aff, h2hf = live_match_context(lm)
                     st.session_state[fk] = (hff, aff, h2hf)
                 else:
                     hff, aff, h2hf = st.session_state[fk]
@@ -7280,8 +7812,8 @@ if app_mode == "🔴 Canlı Maçlar":
             bar.progress((idx) / total, text=f"({idx+1}/{total}) {lhn} – {lan}")
             ss_ev, ss_raw = fetch_sofascore_live_event(lhn, lan)
             lstats = parse_live_stats(ss_raw)
-            lp_    = calc_live_goal_probability(lstats, minute_int, lhsc, lasc, ld["hf"], ld["af"], league_code=live_league if live_league != "Tüm Ligler" else None)
-            prompt = build_live_prompt(lhn, lan, minute_int, lhsc, lasc, ht_h, ht_a, lstats, lp_, ld["hf"], ld["af"], ld["h2h"], league_code=live_league if live_league != "Tüm Ligler" else None)
+            lp_    = calc_live_goal_probability(lstats, minute_int, lhsc, lasc, ld["hf"], ld["af"], league_code=_live_code(lm))
+            prompt = build_live_prompt(lhn, lan, minute_int, lhsc, lasc, ht_h, ht_a, lstats, lp_, ld["hf"], ld["af"], ld["h2h"], league_code=_live_code(lm))
             st.session_state["live_analyses"][lid] = groq_call(prompt)
             if idx < total - 1:
                 time.sleep(5)
@@ -7322,9 +7854,9 @@ padding:2rem;text-align:center;color:#4a6880;font-size:.82rem">
             min_  = calc_live_minute(lm_)
             ss_ev_, ss_raw_ = fetch_sofascore_live_event(lm_["homeTeam"]["name"], lm_["awayTeam"]["name"])
             lstat_ = parse_live_stats(ss_raw_)
-            lc_    = live_league if live_league != "Tüm Ligler" else None
+            lc_    = _live_code(lm_)
             lp_    = calc_live_goal_probability(lstat_, min_, lhsc_, lasc_, ld["hf"], ld["af"], league_code=lc_)
-            _sk=FD_TO_ODDSAPI_SPORT.get(lc_ or "","")
+            _sk=_ODDS_API_CURATED_SPORTS.get(lm_.get("_curated_key"))
             _lo=get_live_match_odds(ODDS_API_KEY_DEFAULT,_sk,lm_["homeTeam"]["name"],lm_["awayTeam"]["name"]) if _sk else None
             match_bets = _get_all_bets(lp_, lm_["homeTeam"]["name"], lm_["awayTeam"]["name"],
                                         lhsc_, lasc_, ld["hf"], ld["af"], league_code=lc_, live_odds=_lo)
@@ -7387,7 +7919,7 @@ padding:1rem 1.2rem;margin-bottom:1rem">
             conf_badge = "🟢 YÜKSEK" if cscore >= 6 else ("🟡 ORTA" if cscore >= 3 else ("🔴 DÜŞÜK" if done else ""))
 
             with st.expander(
-                f"🔴 {lhn} {lhsc}–{lasc} {lan}  ·  {lmin}'  {conf_badge}",
+                f"🔴 {lhn} {lhsc}–{lasc} {lan}  ·  {lmin}'  ·  {lm.get('_curated_league_name', '')}  {conf_badge}",
                 expanded=True
             ):
                 ss_ev, ss_raw = fetch_sofascore_live_event(lhn, lan)
@@ -7401,12 +7933,12 @@ padding:1rem 1.2rem;margin-bottom:1rem">
                 ht_h = lm.get("score",{}).get("halfTime",{}).get("home") or 0
                 ht_a = lm.get("score",{}).get("halfTime",{}).get("away") or 0
 
-                lp = calc_live_goal_probability(live_stats, minute_int, lhsc, lasc, ld["hf"], ld["af"], league_code=live_league if live_league != "Tüm Ligler" else None)
+                lp = calc_live_goal_probability(live_stats, minute_int, lhsc, lasc, ld["hf"], ld["af"], league_code=_live_code(lm))
 
                 if done:
                     atxt = st.session_state["live_analyses"][lid]
 
-                    lc_tmp = live_league if live_league != "Tüm Ligler" else None
+                    lc_tmp = _live_code(lm)
                     auto_pick = auto_best_bet(lp, lhn, lan, lhsc, lasc, ld["hf"], ld["af"], league_code=lc_tmp)
                     groq_pick = _extract_simdi_al(atxt)
                     if groq_pick and groq_pick.get("market"):
@@ -7424,8 +7956,8 @@ padding:1rem 1.2rem;margin-bottom:1rem">
     <div style="font-size:.6rem;color:#4a6880">{groq_pick.get('why','')[:60]}</div>
   </div>
 </div>""", unsafe_allow_html=True)
-                    lc_tmp2 = live_league if live_league != "Tüm Ligler" else None
-                    _sk2=FD_TO_ODDSAPI_SPORT.get(lc_tmp2 or "","")
+                    lc_tmp2 = _live_code(lm)
+                    _sk2=_ODDS_API_CURATED_SPORTS.get(lm.get("_curated_key"))
                     _lo2=get_live_match_odds(ODDS_API_KEY_DEFAULT,_sk2,lhn,lan) if _sk2 else None
                     all_auto = _get_all_bets(lp, lhn, lan, lhsc, lasc, ld["hf"], ld["af"], league_code=lc_tmp2, live_odds=_lo2)
                     if all_auto:
@@ -7467,7 +7999,7 @@ padding:.6rem 1rem;margin-bottom:.6rem;display:flex;align-items:center;gap:10px"
                     if st.button("🔄 Güncelle", key=f"live_upd_{lid}", use_container_width=False):
                         with st.spinner("🦙 Güncelleniyor..."):
                             prompt = build_live_prompt(lhn, lan, minute_int, lhsc, lasc, ht_h, ht_a,
-                                                       live_stats, lp, ld["hf"], ld["af"], ld["h2h"], league_code=live_league if live_league != "Tüm Ligler" else None)
+                                                       live_stats, lp, ld["hf"], ld["af"], ld["h2h"], league_code=_live_code(lm))
                             st.session_state["live_analyses"][lid] = groq_call(prompt)
                         st.rerun()
                 else:
@@ -7483,7 +8015,7 @@ padding:.6rem 1rem;margin-bottom:.6rem;display:flex;align-items:center;gap:10px"
                         if st.button("🤖 Analiz", key=f"live_btn_{lid}", type="primary", use_container_width=True):
                             with st.spinner("🦙 Analiz ediliyor..."):
                                 prompt = build_live_prompt(lhn, lan, minute_int, lhsc, lasc, ht_h, ht_a,
-                                                           live_stats, lp, ld["hf"], ld["af"], ld["h2h"], league_code=live_league if live_league != "Tüm Ligler" else None)
+                                                           live_stats, lp, ld["hf"], ld["af"], ld["h2h"], league_code=_live_code(lm))
                                 st.session_state["live_analyses"][lid] = groq_call(prompt)
                             st.rerun()
 
@@ -7769,7 +8301,8 @@ with st.expander("📈 Modeli geçmiş maçlarda test et (walk-forward backtest)
     st.caption("Tahminler sadece maç tarihinden önceki sonuçlarla üretilir. Böylece gelecek sonuçları geçmiş tahminlere sızdırmayan kronolojik test yapılır.")
     auto_col, info_col = st.columns([1, 1.5])
     with auto_col:
-        _auto_couk = FD_ORG_TO_COUK.get(sel_code) if sel_code else None
+        _auto_couk = (_CSV_HT.get((sel_league_obj or {}).get("curated_key"))
+                      or (FD_ORG_TO_COUK.get(sel_code) if sel_code else None))
         _auto_btn = st.button(
             f"📥 Seçili ligde son {n_seasons} sezonu indir ve test et",
             key="walk_forward_auto_history",
@@ -7788,23 +8321,23 @@ with st.expander("📈 Modeli geçmiş maçlarda test et (walk-forward backtest)
                 if _historical_rows:
                     _historical_result = walk_forward_backtest(pd.DataFrame(_historical_rows))
                     st.session_state["walk_forward_auto_history_result"] = {
-                        "signature": (sel_code, n_seasons), "result": _historical_result,
+                        "signature": (_auto_couk, n_seasons), "result": _historical_result,
                         "league": sel_label, "seasons": n_seasons,
                     }
                 else:
                     st.session_state["walk_forward_auto_history_result"] = {
-                        "signature": (sel_code, n_seasons),
+                        "signature": (_auto_couk, n_seasons),
                         "result": {"error": "Geçmiş kaynak veri alınamadı. Ağ, kaynak veya lig kodunu kontrol edin."},
                         "league": sel_label, "seasons": n_seasons,
                     }
         except Exception as _auto_bt_exc:
             st.session_state["walk_forward_auto_history_result"] = {
-                "signature": (sel_code, n_seasons),
+                "signature": (_auto_couk, n_seasons),
                 "result": {"error": f"Otomatik geçmiş test başarısız: {_auto_bt_exc}"},
                 "league": sel_label, "seasons": n_seasons,
             }
     _auto_state = st.session_state.get("walk_forward_auto_history_result")
-    if _auto_state and _auto_state.get("signature") == (sel_code, n_seasons):
+    if _auto_state and _auto_state.get("signature") == (_auto_couk, n_seasons):
         _render_walk_forward_result(
             _auto_state.get("result", {}),
             f"Otomatik tarihsel test · {_auto_state.get('league')} · {_auto_state.get('seasons')} sezon",
@@ -7834,7 +8367,7 @@ with c3: all_btn   = st.button("🤖 Tümünü Analiz Et", use_container_width=T
 retry_btn = st.button("🧹 Önbelleği temizle ve yeniden çek", use_container_width=True,
                       help="Sağlayıcıdan gelen boş/hatalı yanıtlar 90 sn saklanır; bu düğme onları siler ve maçları yeniden çeker.")
 if retry_btn:
-    for _fn in (highlightly_fixtures, ninjas_fixtures, af_fixtures_by_date):
+    for _fn in (highlightly_fixtures, ninjas_fixtures, _espn_scoreboard, _openliga_season):
         try:
             _fn.clear()
         except Exception:
@@ -7864,6 +8397,10 @@ if fetch_btn:
         _source = "sofa"
     elif _match_source.startswith("football-data.org"):
         _source = "fdorg"
+    elif "ESPN" in _match_source:
+        _source = "espn"
+    elif "OpenLigaDB" in _match_source:
+        _source = "openliga"
     else:
         _source = "none"
     st.session_state["match_source"] = _match_source
@@ -7873,6 +8410,7 @@ if fetch_btn:
             st.warning(_match_hint)
         st.info("Bu mesaj tek başına o gün maç olmadığı anlamına gelmez. Sağlayıcı hata/plan bilgilerini yukarıdaki tanı bölümünden kontrol et.")
         st.stop()
+    st.session_state["_hist_failed"] = set()  # önceki denemede alınamayan geçmişi yeniden dene
     st.session_state.matches=matches
     st.session_state.mdata={}
     st.session_state.analyses={}
@@ -7893,19 +8431,34 @@ if fetch_btn:
         an=m["awayTeam"]["name"]
         bar.progress(i/len(matches),text=f"({i+1}/{len(matches)}) {hn} – {an}")
         _match_data_source = m.get("_source") or _source
-        hf=parse_form(get_team_matches_dispatch(AF_KEY_DEFAULT, hid, n_form, _match_data_source), hid)
-        af=parse_form(get_team_matches_dispatch(AF_KEY_DEFAULT, aid, n_form, _match_data_source), aid)
-        time.sleep(0.3)
-        h2h=parse_h2h(get_h2h_dispatch(AF_KEY_DEFAULT, _match_data_source, hid, aid, mid, n_h2h), hid)
-        time.sleep(0.3)
+        _key = m.get("_curated_key") or (sel_league_obj or {}).get("curated_key")
+        _lg_row = next((x for x in league_index if x.get("curated_key") == _key), {})
+        _when = _match_datetime(m.get("utcDate"))
+        _before = str(_when.date() if _when else sel_date)
+        (h_rows, a_rows), _h2h_rows, _averages = collect_match_history(
+            _key, _lg_row.get("highlightly_id"), m, _match_data_source, _before, n_form, n_h2h)
+        _forms = []
+        for _rows, _tid, _espn_id in zip((h_rows, a_rows), (hid, aid), m.get("_espn_ids") or (None, None)):
+            if len(_rows) < 5 and _espn_id:
+                _rows = max(_rows, espn_team_rows(_espn_id, _tid, _before, n_form), key=_row_quality)
+            if len(_rows) < 5 or not _ht_count(_rows):
+                _rows = max(_rows, get_team_matches_dispatch(AF_KEY_DEFAULT, _tid, n_form, _match_data_source) or [],
+                            key=_row_quality)
+            _forms.append(parse_form(_rows, _tid))
+        hf, af = _forms
+        if not _h2h_rows:
+            _h2h_rows = get_h2h_dispatch(AF_KEY_DEFAULT, _match_data_source, hid, aid, mid, n_h2h)
+        h2h = parse_h2h(_h2h_rows, hid)
         # Madde: "asla sahte kesinlik üretme" — form verisi gerçekten boşsa
         # (API limiti/hata) bunu sessizce 1.2 varsayılan xG'ye gömüp her
         # maçı aynı gösterme; açıkça işaretle ki kullanıcı fark etsin.
-        _form_missing = (not hf) or (not af)
-        h_s=find_standing(standings,hid)
-        a_s=find_standing(standings,aid)
-        h_sc=find_scorer(scorers,hid)
-        a_sc=find_scorer(scorers,aid)
+        _form_partial = min(hf.get("n", 0), af.get("n", 0)) < 3  # lig ortalamasıyla tamamlanır, kupona girmez
+        _form_missing = False
+        _same_src = _match_data_source == _source  # başka kaynağın takım ID'siyle tablo okunmaz
+        h_s=find_standing(standings,hid) if _same_src else {}
+        a_s=find_standing(standings,aid) if _same_src else {}
+        h_sc=find_scorer(scorers,hid) if _same_src else {}
+        a_sc=find_scorer(scorers,aid) if _same_src else {}
         oa = None
         matched_odds = None
         special_odds = None
@@ -7920,8 +8473,14 @@ if fetch_btn:
         else:
             hxg = calc_xg(hf, af, True)
             axg = calc_xg(af, hf, False)
+            if _form_partial or None in (hxg, axg):
+                _form_partial = True
+                hxg = fallback_xg(hf, af, _averages, True)
+                axg = fallback_xg(af, hf, _averages, False)
             h_htxg = calc_ht_xg(hf, af, hxg)
             a_htxg = calc_ht_xg(af, hf, axg)
+            if h_htxg is None: h_htxg = round(hxg * HT_GOAL_SHARE, 3)
+            if a_htxg is None: a_htxg = round(axg * HT_GOAL_SHARE, 3)
             if None in (hxg, axg, h_htxg, a_htxg):
                 _form_missing = True
                 hxg = axg = h_htxg = a_htxg = None
@@ -7951,20 +8510,22 @@ if fetch_btn:
                               or m.get("_af_league_name") or sel_label)
         _match_country = (m.get("_curated_country") or m.get("_hl_country")
                           or m.get("_af_country") or (sel_league_obj["country"] if sel_league_obj else ""))
+        _m_code = sel_code or _CURATED_FD_CODES.get(_key)
         if auto_odds:
             _match_date = m.get("utcDate","")[:10]
             matched_odds = get_match_odds(
-                sel_code, odds_api_key, hn, an, auto_odds,
+                _m_code, odds_api_key, hn, an, auto_odds,
                 match_date=_match_date,
                 af_key=apifootball_key,
                 league_name=_match_league_name,
                 country_name=_match_country,
+                couk_code=_CSV_HT.get(_key),
             )
             # Additional HT/FT and correct-score markets are one-event calls and
             # are optional to control quota consumption.
             if (fetch_special_markets and odds_api_key and matched_odds
                     and matched_odds.get("event_id")):
-                _special_sport = (FD_TO_ODDSAPI_SPORT.get(sel_code)
+                _special_sport = (FD_TO_ODDSAPI_SPORT.get(_m_code)
                                   or _oddsapi_sport_for_competition(_match_league_name, _match_country))
                 special_odds = fetch_odds_api_special_markets(
                     odds_api_key, _special_sport, matched_odds.get("event_id")
@@ -7972,7 +8533,7 @@ if fetch_btn:
             # İY KG / MS KG gerçek oranları (mevcut sağlayıcılar; bulunamazsa None kalır).
             if fetch_special_markets and not _form_missing:
                 try:
-                    _btts_sport = (FD_TO_ODDSAPI_SPORT.get(sel_code)
+                    _btts_sport = (FD_TO_ODDSAPI_SPORT.get(_m_code)
                                    or _oddsapi_sport_for_competition(_match_league_name, _match_country))
                     btts_odds = get_btts_market_odds(
                         odds_api_key, _btts_sport, (matched_odds or {}).get("event_id"),
@@ -7999,13 +8560,13 @@ if fetch_btn:
             oa = analyze_odds(manual_o1, manual_ox, manual_o2, stats, hn, an)
             oa["_source"] = "manuel"
         elif not _form_missing:
-            est = estimate_odds_with_groq(hn, an, stats, hf, af, h2h, h_s, a_s)
+            est = None if len(matches) > 25 else estimate_odds_with_groq(hn, an, stats, hf, af, h2h, h_s, a_s)
             if est:
                 oa = analyze_odds(est["o1"], est["ox"], est["o2"], stats, hn, an)
                 oa["_source"] = est["source"]
 
         pattern_data = None
-        _couk = FD_ORG_TO_COUK.get(sel_code)
+        _couk = _CSV_HT.get(_key) or FD_ORG_TO_COUK.get(_m_code)
         if _couk and oa and not _form_missing and odds_provenance(oa.get("_source", "")).get("is_real", False):
             o1_v = oa["o1"]
             ox_v = oa["ox"]
@@ -8043,6 +8604,11 @@ if fetch_btn:
             "league_season": _m_season,
             "data_quality": _m_dq,
             "form_missing": _form_missing,
+            "curated_key": _key,
+            "form_partial": _form_partial,
+            "veri": ("YOK" if _form_missing else
+                     ("🔴 Lig ortalaması" if _averages else "🔴 Genel ortalama") if _form_partial else
+                     "Gerçek İY" if min(hf.get("ht_n", 0), af.get("ht_n", 0)) >= 5 else "İY tahmini (%44)"),
         }
     bar.progress(1.0)
     time.sleep(0.3)
@@ -8109,7 +8675,7 @@ if st.session_state.matches and st.session_state.mdata:
                "(2/1, 1/2) ile MS 3-3 olasılıkları ayrıca gösterilir; model/veri "
                "eşiklerini sağlayanlar 🟢 BANKO, diğerleri 🟡 NORMAL veya 💣 SÜRPRİZ "
                "olarak sınıflandırılır (LLM metnine değil hesaplanan sayılara dayanır). "
-               "Eksik gerçek form verisi olan maçlar tahmin üretmez.")
+               "Takım formu bulunamayan maçlar lig ortalamasıyla hesaplanır ve 🔴 DÜŞÜK VERİ olarak işaretlenir.")
 
     _screen_rows = []
     for _mid, _d in st.session_state.mdata.items():
@@ -8137,8 +8703,12 @@ if st.session_state.matches and st.session_state.mdata:
             bool(not _d.get("form_missing") and _stats.get("model_available", False)),
             bool(_top_pick), _variance_score, threshold=5.0
         )
+        if _d.get("form_partial"):
+            _etiket = "🔴 DÜŞÜK VERİ"
         _screen_rows.append({
+            "Lig": f"{_d.get('league_country', '')} · {_d.get('league_name', '')}",
             "Maç": f"{_hn} — {_an}",
+            "Veri": _d.get("veri", ""),
             "İY 2-1 %": _ht21, "İY 1-2 %": _ht12, "İY 2-2 %": _ht22,
             "MS 3-3 %": round(_ms33, 3),
             "Dönüş 2/1 %": _rev21, "Dönüş 1/2 %": _rev12,
@@ -8152,7 +8722,7 @@ if st.session_state.matches and st.session_state.mdata:
     with _c1:
         _filter_pick = st.radio(
             "Filtre",
-            ["Tümü", "🟢 Banko", "🟡 Normal", "💣 Sürpriz", "⚪ Veri yetersiz"],
+            ["Tümü", "🟢 Banko", "🟡 Normal", "💣 Sürpriz", "🔴 Düşük veri"],
             horizontal=True, key="screen_filter"
         )
     with _c2:
@@ -8168,12 +8738,16 @@ if st.session_state.matches and st.session_state.mdata:
         _filtered = [r for r in _screen_rows if r["Etiket"].startswith("🟡")]
     elif _filter_pick.startswith("💣"):
         _filtered = [r for r in _screen_rows if r["Etiket"].startswith("💣")]
-    elif _filter_pick.startswith("⚪"):
-        _filtered = [r for r in _screen_rows if r["Etiket"].startswith("⚪")]
+    elif _filter_pick.startswith("🔴"):
+        _filtered = [r for r in _screen_rows if r["Etiket"].startswith(("🔴", "⚪"))]
     else:
         _filtered = list(_screen_rows)
 
-    _filtered.sort(key=lambda r: -r[_sort_key])
+    for r in _filtered:
+        if r["Etiket"].startswith("⚪"):
+            for c in [c for c in r if c.endswith("%")]:
+                r[c] = None
+    _filtered.sort(key=lambda r: -(r[_sort_key] or 0))
 
     if _filtered:
         _df = pd.DataFrame([{k: v for k, v in r.items() if k != "_mid"} for r in _filtered])
@@ -8213,12 +8787,14 @@ def _coupon_is_upcoming(match):
     return start > _dt.datetime.now(_dt.timezone.utc)
 
 
-def _coupon_pool(mdata, only_upcoming=True):
+def _coupon_pool(mdata, only_upcoming=True, include_partial=False):
     """Kupona girebilecek (gerçek form verisiyle modellenmiş) maçlar."""
     pool = []
     for d in mdata.values():
         match = d.get("match", {})
         if d.get("form_missing") or not d.get("stats", {}).get("model_available", False):
+            continue
+        if d.get("form_partial") and not include_partial:
             continue
         if only_upcoming and not _coupon_is_upcoming(match):
             continue
@@ -8228,18 +8804,21 @@ def _coupon_pool(mdata, only_upcoming=True):
     return pool
 
 
-def build_surprise_coupon(pool, periods, min_pct=SURPRISE_MIN_PCT,
-                          max_matches=SURPRISE_MAX_MATCHES):
-    """Her maçtan en yüksek olasılıklı sürprizi al, en iyi maçları sırala."""
+_TYPICAL_PCT = {"İY 2-1": 2.0, "İY 1-2": 1.5, "İY 2-2": 1.0, "İY/MS 1/2": 2.0, "İY/MS 2/1": 2.5, "MS 3-3": 1.5}
+
+
+def build_surprise_coupon(pool, periods, min_pct=1.0, max_matches=SURPRISE_MAX_MATCHES):
+    """Her maçtan, o senaryonun tipik sıklığına göre en güçlü sürprizi alır."""
     picks = []
+    strength = lambda c: c["pct"] / _TYPICAL_PCT.get(c["label"], 5.0)
     for name, _home, _away, d in pool:
         scenarios = build_surprise_scenarios(
             d.get("top_ms", []), d.get("top_ht", []), d.get("stats", {}), limit=None)
         valid = [c for c in scenarios if c["period"] in periods and c["pct"] >= min_pct]
         if valid:
-            best = max(valid, key=lambda c: c["pct"])
-            picks.append({"match": name, "pick": best["label"], "pct": float(best["pct"])})
-    picks.sort(key=lambda p: -p["pct"])
+            best = max(valid, key=strength)
+            picks.append({"match": name, "pick": best["label"], "pct": float(best["pct"]), "s": strength(best)})
+    picks.sort(key=lambda p: -p["s"])
     return picks[:max_matches]
 
 
@@ -8259,6 +8838,22 @@ def build_banko_coupon(pool, size, allow_fill=True, allow_double_chance=True):
             picks.append({"match": name, "pick": best["market"], "pct": float(best["pct"]),
                           "strong": best["label"] == "GÜÇLÜ", "odds": best.get("odds")})
     picks.sort(key=lambda p: (not p["strong"], -p["pct"]))
+    return picks[:size]
+
+
+def build_normal_coupon(pool, size, low=45.0, high=70.0):
+    """Banko kadar güvenli olmayan, sürpriz kadar uzak olmayan seçimler."""
+    picks = []
+    for name, home, away, d in pool:
+        ranked = build_confidence_ranked_picks(
+            d.get("stats", {}), d.get("odds_analysis"), d.get("hf", {}), d.get("af", {}),
+            d.get("h2h", {}), home, away, pattern_data=d.get("pattern_data"))
+        ranked = [p for p in ranked if low <= p["pct"] < high and p["label"] != "GÜÇLÜ"
+                  and not p["market"].startswith("Çifte Şans")]
+        if ranked:
+            best = max(ranked, key=lambda p: p["pct"])
+            picks.append({"match": name, "pick": best["market"], "pct": float(best["pct"])})
+    picks.sort(key=lambda p: -p["pct"])
     return picks[:size]
 
 
@@ -8419,23 +9014,26 @@ def _kg_coupon_text(title, picks):
 def render_coupon_section(mdata):
     st.markdown("### 🧾 Otomatik Kuponlar")
     only_upcoming = st.checkbox("Sadece başlamamış maçları al", value=True, key="cp_upcoming")
-    pool = _coupon_pool(mdata, only_upcoming)
+    partial = st.checkbox("🔴 Düşük verili (lig ortalamasıyla hesaplanan) maçları da al", value=False, key="cp_partial")
+    pool = _coupon_pool(mdata, only_upcoming, partial)
     if not pool:
         st.info("Kupona uygun maç yok. Maçların form verisi eksik olabilir ya da hepsi başlamış olabilir.")
         return
     st.caption(f"Kupona uygun maç sayısı: {len(pool)}")
-    tab_s, tab_b, tab_6, tab_k = st.tabs(["💣 Sürpriz Sistem", "🟢 Banko", "🔥 6+ Gol", "🎲 KG Sürpriz Kuponu"])
+    tab_b, tab_n, tab_s, tab_6, tab_k = st.tabs(
+        ["🟢 Banko", "🟡 Normal", "💣 Sürpriz Sistem", "🔥 6+ Gol", "🎲 KG Sürpriz Kuponu"])
     texts = []
 
     with tab_s:
         chosen = st.multiselect("Sürpriz türleri", list(_SURPRISE_TYPES),
-                                default=list(_SURPRISE_TYPES), key="cp_types")
-        picks = build_surprise_coupon(pool, {_SURPRISE_TYPES[c] for c in chosen})
+                                default=list(_SURPRISE_TYPES)[:2], key="cp_types")
+        min_s = st.slider("En düşük olasılık %", 0.5, 6.0, 1.0, 0.5, key="cp_min")
+        picks = build_surprise_coupon(pool, {_SURPRISE_TYPES[c] for c in chosen}, min_s)
         if not picks:
-            st.info(f"%{SURPRISE_MIN_PCT:.0f} ve üzeri sürpriz seçim bulunamadı.")
+            st.info(f"%{min_s} ve üzeri sürpriz seçim bulunamadı.")
         else:
             st.markdown(f"**{len(picks)} maç** · her maçta en yüksek yüzdeli sürpriz "
-                        f"(en az %{SURPRISE_MIN_PCT:.0f}, en fazla {SURPRISE_MAX_MATCHES} maç)")
+                        f"(en az %{min_s}, en fazla {SURPRISE_MAX_MATCHES} maç)")
             _coupon_table(picks)
             texts.append(_coupon_text("SÜRPRİZ SİSTEM KUPONU", picks))
             n = len(picks)
@@ -8480,6 +9078,19 @@ def render_coupon_section(mdata):
             if not all(p["strong"] for p in picks):
                 st.caption("🟡 işaretli seçimler banko kriterini (gerçek oran + model avantajı) geçmiyor.")
             texts.append(_coupon_text("BANKO KUPONU", picks))
+
+    with tab_n:
+        size = st.number_input("Normal kuponda kaç maç olsun?", min_value=2,
+                               max_value=20, value=4, step=1, key="cp_normal_n")
+        picks = build_normal_coupon(pool, int(size))
+        if len(picks) < 2:
+            st.info("Normal kupon için en az 2 uygun maç gerekiyor.")
+        else:
+            if len(picks) < size:
+                st.warning(f"{int(size)} maç istendi, {len(picks)} uygun maç bulundu.")
+            _coupon_table(picks)
+            _combined_caption(picks)
+            texts.append(_coupon_text("NORMAL KUPON", picks))
 
     with tab_6:
         size = st.number_input("6+ kuponunda kaç maç olsun?", min_value=2,
@@ -8531,11 +9142,18 @@ if st.session_state.matches and st.session_state.mdata:
 # ══════════════════════════════════════════════════════════════════
 if st.session_state.matches:
     st.markdown(f"### ⚽ {len(st.session_state.matches)} Maç · {sel_date.strftime('%d.%m.%Y')}")
-    for m in st.session_state.matches:
+    _lg = lambda x: st.session_state.mdata.get(x["id"], {}).get("league_name") or "Diğer"
+    _names = list(dict.fromkeys(_lg(x) for x in st.session_state.matches))
+    _pick = st.selectbox("Lig filtresi", ["Tümü"] + _names, key="list_league")
+    _shown = [x for x in st.session_state.matches if _pick in ("Tümü", _lg(x))]
+    _pages = max(1, math.ceil(len(_shown) / 40))
+    _page = st.number_input(f"Sayfa (toplam {_pages})", 1, _pages, 1, key=f"page_{_pick}_{_pages}")
+    for m in _shown[(_page - 1) * 40:_page * 40]:
         mid=m["id"]
         hn=m["homeTeam"]["name"]
         an=m["awayTeam"]["name"]
-        utc=m.get("utcDate","")[:16].replace("T"," ")
+        _dt_tr=_match_datetime(m.get("utcDate"))
+        utc=_dt_tr.strftime("%Y-%m-%d %H:%M") if _dt_tr else ""
         done=mid in st.session_state.analyses
         d=st.session_state.mdata.get(mid,{})
         _odds_chip = ""
@@ -8555,6 +9173,8 @@ if st.session_state.matches:
                     if d.get("raw_odds"):
                         _ro = d["raw_odds"]
                         st.caption(f"Modelden bağımsız ham oran verisi: 1={_ro.get('o1', '—')} · X={_ro.get('ox', '—')} · 2={_ro.get('o2', '—')} · Kaynak={_ro.get('source', 'belirtilmemiş')}")
+                if d.get("form_partial"):
+                    st.warning("🔴 Bu maçta takımlardan en az birinin formu bulunamadı; olasılıklar lig ortalamasıyla tamamlandı. Güvenilirliği düşüktür.")
                 if d.get("league_name"):
                     _dq = d.get("data_quality")
                     _dq_txt = f" &nbsp;·&nbsp; 📊 Veri Kalitesi %{_dq:.0f}" if _dq is not None else ""
