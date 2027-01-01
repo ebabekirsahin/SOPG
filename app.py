@@ -2225,6 +2225,13 @@ def espn_day(dt, keys):
 def espn_team_matches(team_id):
     """Takımın tüm turnuvalardaki bitmiş maçları (Avrupa kupaları ve yeni yükselen takımlar için)."""
     rows = [m for m in _espn_get(f"all/teams/{team_id}/schedule") if m["status"] == "FINISHED"]
+    if len(rows) < 5:  # sezon başı / kısa takvim: önceki sezonu da ekle
+        try:
+            seen = {m["id"] for m in rows}
+            rows += [m for m in _espn_get(f"all/teams/{team_id}/schedule", {"season": date.today().year - 1})
+                     if m["status"] == "FINISHED" and m["id"] not in seen]
+        except requests.RequestException:
+            pass
     return sorted(rows, key=lambda m: m["utcDate"], reverse=True)
 
 
@@ -2709,7 +2716,10 @@ def _csv_history(key):
         return []
     out = []
     for url in urls:
-        r = requests.get(url, timeout=20)
+        try:
+            r = requests.get(url, timeout=20)
+        except requests.RequestException:
+            continue
         if r.status_code != 200:
             continue
         text = r.content.decode("utf-8-sig", errors="replace")
@@ -2745,10 +2755,25 @@ def _history_fetch(tag, key, _af_key, _hl_id):
         for season in (start, start - 1):
             rows += [m for m in _openliga_season(season) if m["status"] == "FINISHED"]
     elif tag == "espn":
-        spans = [(today - _dt.timedelta(days=60 * i + 59), today - _dt.timedelta(days=60 * i)) for i in range(7)]
-        with ThreadPoolExecutor(max_workers=4) as pool:
-            parts = pool.map(lambda x: _espn_scoreboard(key, x[0].strftime("%Y%m%d"), x[1].strftime("%Y%m%d")), spans)
-            rows = list({m["id"]: m for part in parts for m in part if m["status"] == "FINISHED"}.values())
+        found, errors = {}, []
+
+        def grab(dates):
+            try:
+                return _espn_scoreboard(key, *dates), None
+            except Exception as exc:
+                return [], exc
+        for days in (60, 15):  # uzun aralık reddedilirse kısa aralıklarla dene
+            spans = [((today - _dt.timedelta(days=days * i + days - 1)).strftime("%Y%m%d"),
+                      (today - _dt.timedelta(days=days * i)).strftime("%Y%m%d")) for i in range(420 // days if days == 60 else 12)]
+            with ThreadPoolExecutor(max_workers=4) as pool:
+                for part, error in pool.map(grab, spans):
+                    found.update({m["id"]: m for m in part if m["status"] == "FINISHED"})
+                    if error: errors.append(error)
+            if len(found) >= 30 or not errors:
+                break
+        rows = list(found.values())
+        if not rows and errors:
+            raise errors[0]
     elif tag == "af":
         for season in (today.year, today.year - 1):
             r = requests.get(f"{AF_BASE}/fixtures", headers={"x-apisports-key": _af_key},
@@ -2887,6 +2912,38 @@ def espn_team_rows(espn_id, tid, before, n):
         return []
     return [dict(m, **{x: dict(m[x], id=tid) for x in ("homeTeam", "awayTeam") if m[x]["id"] == str(espn_id)})
             for m in rows if str(m["utcDate"])[:10] < before][:n]
+
+
+def xg_from_odds(odds):
+    """Gerçek 1X2 (varsa 2.5 Üst/Alt) oranlarına en iyi uyan gol beklentilerini bulur."""
+    try:
+        if not odds_provenance(odds.get("source", "")).get("is_real"):
+            return None
+        inv = [1 / float(odds[k]) for k in ("o1", "ox", "o2")]
+    except (AttributeError, KeyError, TypeError, ValueError, ZeroDivisionError):
+        return None
+    target = [x / sum(inv) for x in inv]
+    over = None
+    try:
+        o, u = 1 / float(odds["o25_ov"]), 1 / float(odds["o25_un"])
+        over = o / (o + u)
+    except (KeyError, TypeError, ValueError, ZeroDivisionError):
+        pass
+    grid = [x / 20 for x in range(5, 81)]
+    table = {g: [poi(g, k) for k in range(11)] for g in grid}
+    best = None
+    for h in grid:
+        for a in grid:
+            p, q = table[h], table[a]
+            home = sum(p[i] * sum(q[:i]) for i in range(1, 11))
+            draw = sum(x * y for x, y in zip(p, q))
+            err = (home - target[0]) ** 2 + (draw - target[1]) ** 2 + (1 - home - draw - target[2]) ** 2
+            if over is not None:
+                t = h + a
+                err += (1 - sum(poi(t, k) for k in range(3)) - over) ** 2
+            if best is None or err < best[0]:
+                best = (err, h, a)
+    return best[1], best[2]
 
 
 def fallback_xg(team_form, opponent_form, averages, is_home):
@@ -6930,10 +6987,10 @@ def render_special_market_panel(score_model, special_odds):
             signal = "Avantaj eşiği karşılanmadı"
         rows.append({
             "Senaryo": label, "Model olasılığı %": round(model_pct, 3),
-            "Piyasa olasılığı %": round(float(market_pct), 3) if market_pct is not None else None,
-            "En iyi oran": round(float(best_odds), 3) if best_odds else None,
-            "Oran kaynağı": best_book, "Fark (yüzde puan)": edge,
-            "Teorik EV %": ev, "Sinyal": signal,
+            "Piyasa olasılığı %": f"{float(market_pct):.2f}" if market_pct is not None else "—",
+            "En iyi oran": f"{float(best_odds):.2f}" if best_odds else "—",
+            "Oran kaynağı": best_book or "—", "Fark (yüzde puan)": f"{edge:+.2f}" if edge is not None else "—",
+            "Teorik EV %": f"{ev:+.2f}" if ev is not None else "—", "Sinyal": signal,
         })
     st.dataframe(pd.DataFrame(rows), use_container_width=True, hide_index=True)
     st.caption("Model olasılığı ile piyasa olasılığı ayrı gösterilir. Teorik EV kalibre edilmemiş model varsayımına dayanır; gerçek kârlılık iddiası değildir. Fiyat bulunmayan pazarlarda oran üretilmez.")
@@ -8464,6 +8521,22 @@ if fetch_btn:
         special_odds = None
         btts_odds = None
         score_model = None
+        _match_league_name = (m.get("_curated_league_name") or m.get("_hl_league_name")
+                              or m.get("_af_league_name") or sel_label)
+        _match_country = (m.get("_curated_country") or m.get("_hl_country")
+                          or m.get("_af_country") or (sel_league_obj["country"] if sel_league_obj else ""))
+        _m_code = sel_code or _CURATED_FD_CODES.get(_key)
+        if auto_odds:
+            _match_date = m.get("utcDate","")[:10]
+            matched_odds = get_match_odds(
+                _m_code, odds_api_key, hn, an, auto_odds,
+                match_date=_match_date,
+                af_key=apifootball_key,
+                league_name=_match_league_name,
+                country_name=_match_country,
+                couk_code=_CSV_HT.get(_key),
+            )
+        _odds_xg = xg_from_odds(matched_odds) if _form_partial else None
         if _form_missing:
             # No generic xG defaults: do not produce a synthetic score model.
             hxg = axg = h_htxg = a_htxg = None
@@ -8475,8 +8548,7 @@ if fetch_btn:
             axg = calc_xg(af, hf, False)
             if _form_partial or None in (hxg, axg):
                 _form_partial = True
-                hxg = fallback_xg(hf, af, _averages, True)
-                axg = fallback_xg(af, hf, _averages, False)
+                hxg, axg = _odds_xg or (fallback_xg(hf, af, _averages, True), fallback_xg(af, hf, _averages, False))
             h_htxg = calc_ht_xg(hf, af, hxg)
             a_htxg = calc_ht_xg(af, hf, axg)
             if h_htxg is None: h_htxg = round(hxg * HT_GOAL_SHARE, 3)
@@ -8506,21 +8578,7 @@ if fetch_btn:
                     ms_mat = ht_mat = {}
                     stats = {"model_available": False, "coverage_pct": 0.0}
                     top_ms = top_ht = []
-        _match_league_name = (m.get("_curated_league_name") or m.get("_hl_league_name")
-                              or m.get("_af_league_name") or sel_label)
-        _match_country = (m.get("_curated_country") or m.get("_hl_country")
-                          or m.get("_af_country") or (sel_league_obj["country"] if sel_league_obj else ""))
-        _m_code = sel_code or _CURATED_FD_CODES.get(_key)
         if auto_odds:
-            _match_date = m.get("utcDate","")[:10]
-            matched_odds = get_match_odds(
-                _m_code, odds_api_key, hn, an, auto_odds,
-                match_date=_match_date,
-                af_key=apifootball_key,
-                league_name=_match_league_name,
-                country_name=_match_country,
-                couk_code=_CSV_HT.get(_key),
-            )
             # Additional HT/FT and correct-score markets are one-event calls and
             # are optional to control quota consumption.
             if (fetch_special_markets and odds_api_key and matched_odds
@@ -8583,7 +8641,9 @@ if fetch_btn:
 
         _m_league_name = _match_league_name
         _m_country     = _match_country
-        _m_season      = m.get("_af_season") or sel_season_year
+        _m_season      = m.get("_af_season") or sel_season_year or (
+            lambda d: d.year if d.month >= 7 or _key in ("no_eliteserien", "no_1div", "se_allsvenskan", "se_superettan", "jp_j1", "jp_j2",
+                                                          "kr_kleague1", "kr_k2", "cn_superleague") else d.year - 1)(_when or sel_date)
         _m_dq = (sel_league_obj["data_quality"] if sel_league_obj else
                  next((l["data_quality"] for l in league_index
                        if l["league_id"] == m.get("_af_league_id")), None))
@@ -8607,12 +8667,14 @@ if fetch_btn:
             "curated_key": _key,
             "form_partial": _form_partial,
             "veri": ("YOK" if _form_missing else
-                     ("🔴 Lig ortalaması" if _averages else "🔴 Genel ortalama") if _form_partial else
+                     ("🟠 Gerçek orandan" if _odds_xg else "🟠 Tek takım formu" if (hf or af) else
+                      "🔴 Lig ortalaması" if _averages else "🔴 Genel ortalama") if _form_partial else
                      "Gerçek İY" if min(hf.get("ht_n", 0), af.get("ht_n", 0)) >= 5 else "İY tahmini (%44)"),
         }
     bar.progress(1.0)
     time.sleep(0.3)
     bar.empty()
+    st.session_state["_last_diagnostics"] = list(_PROVIDER_DIAGNOSTICS)
     st.success("✅ Veriler hazır! Analiz için maç seç.")
 
 # ══════════════════════════════════════════════════════════════════
@@ -9011,13 +9073,160 @@ def _kg_coupon_text(title, picks):
     return "\n".join(lines)
 
 
+# ══════════════════════════════════════════════════════════════════
+# İDDAA'DA OYNA — kupon hazırlama, oran kontrolü ve takip
+# Uygulama iddaa hesabına bağlanmaz, şifre istemez; kuponu kullanıcı onaylar.
+# ══════════════════════════════════════════════════════════════════
+def _iddaa_market(pick):
+    """Uygulamadaki seçimi bahis sitesindeki pazar adına yakın biçimde yazar."""
+    for mark, text in (("(1)", "Maç Sonucu: 1"), ("(X)", "Maç Sonucu: X"), ("(2)", "Maç Sonucu: 2")):
+        if pick.endswith(mark):
+            return text
+    m = re.match(r"Çifte Şans (1X|X2|12)", pick)
+    if m:
+        return f"Çifte Şans: {m.group(1)[0]}-{m.group(1)[1]}"
+    m = re.match(r"(İlk Yarı )?(\d\.\d) (Üst|Alt)$", pick)
+    if m:
+        return f"{m.group(1) or ''}{m.group(2).replace('.', ',')} Alt/Üst: {m.group(3)}"
+    if pick in ("MS KG VAR", "MS KG YOK"):
+        return "Karşılıklı Gol: " + ("Var" if pick.endswith("VAR") else "Yok")
+    if pick.startswith("İY/MS "):
+        return "İlk Yarı / Maç Sonucu: " + pick[6:]
+    if re.match(r"İY \d-\d$", pick):
+        return "İlk Yarı Skoru: " + pick[3:]
+    if re.match(r"MS \d+-\d+$", pick):
+        return "Maç Skoru: " + pick[3:]
+    return {"6+ Gol": "Toplam Gol: 6+"}.get(pick, pick)
+
+
+def coupon_value(picks, odds, stake):
+    """Tek kolon (hepsi tutmalı) kuponun toplam oranı, kazancı ve beklenen net sonucu."""
+    chance = math.prod(p["pct"] / 100.0 for p in picks)
+    total = math.prod(odds)
+    return {"chance": chance * 100.0, "total": total, "payout": total * stake, "expected": (chance * total - 1.0) * stake}
+
+
+def render_play_panel(name, picks, mdata):
+    if not picks:
+        return
+    info = {f"{d['match']['homeTeam']['name']} — {d['match']['awayTeam']['name']}": d for d in mdata.values()}
+    key = "play_" + hashlib.md5((name + "|".join(p["match"] + p["pick"] for p in picks)).encode()).hexdigest()[:12]
+    with st.expander(f"🎫 Bu kuponu iddaa'da oyna ({len(picks)} maç)"):
+        lines = []
+        for i, p in enumerate(picks, 1):
+            d = info.get(p["match"], {})
+            when = _match_datetime((d.get("match") or {}).get("utcDate"))
+            lines.append(f"{i}. {when.strftime('%d.%m %H:%M') if when else ''} {p['match']} ({d.get('league_name', '')})\n"
+                         f"   {_iddaa_market(p['pick'])}")
+        st.markdown("**1.** Listeyi kopyala, siteyi aç ve seçimleri kendi hesabında ekle.")
+        st.code("\n".join(lines), language=None)
+        st.link_button("🌐 iddaa.com'u aç", "https://www.iddaa.com/")
+        st.markdown("**2.** Oynamadan önce sitede gördüğün oranları yaz; değip değmediğini hesaplayayım.")
+        odds = []
+        for i, p in enumerate(picks):
+            fair = 100.0 / max(p["pct"], 0.01)
+            odd = st.number_input(f"{p['match']} · {_iddaa_market(p['pick'])} (en az {fair:.2f} olmalı)",
+                                  min_value=1.0, value=1.0, step=0.05, format="%.2f", key=f"{key}_o{i}")
+            odds.append(odd)
+        stake = st.number_input("Kupon bedeli (TL)", min_value=1.0, value=50.0, step=10.0, key=f"{key}_stake")
+        if any(o <= 1.0 for o in odds):
+            st.caption("Hesap için bütün oranları gir.")
+            return
+        v = coupon_value(picks, odds, stake)
+        c1, c2, c3, c4 = st.columns(4)
+        c1.metric("Toplam oran", f"{v['total']:.2f}")
+        c2.metric("Tutarsa ödeme", f"{v['payout']:,.0f} TL", help="Varsa vergi kesintisi dahil değildir.")
+        c3.metric("Tutma olasılığı", f"%{v['chance']:.3g}")
+        c4.metric("Beklenen net", f"{v['expected']:+,.1f} TL")
+        bad = [p["match"] for p, o in zip(picks, odds) if p["pct"] / 100.0 * o < 1.0]
+        if v["expected"] < 0:
+            st.error("Bu oranlarla kupon modele göre zararda. Oynamamak daha doğru."
+                     + (f" Oranı düşük kalan: {', '.join(bad)}" if bad else ""))
+        else:
+            st.info("Model bu oranları değerli buluyor. Model yanılabilir; bu bir kazanç garantisi değildir.")
+        st.markdown("**3.** Sitede oynadıysan takibe ekle.")
+        if st.button("✅ Oynadım, takibe ekle", key=f"{key}_save"):
+            st.session_state.setdefault("played_coupons", []).append({
+                "Tarih": time.strftime("%Y-%m-%d"), "Kupon": name, "Seçimler": " / ".join(
+                    f"{p['match']}: {_iddaa_market(p['pick'])}" for p in picks),
+                "Oran": round(v["total"], 2), "Bedel": float(stake), "Olasılık %": round(v["chance"], 3), "Sonuç": "Bekliyor"})
+            st.success("Takibe eklendi.")
+
+
+def coupon_summary(rows):
+    done = [r for r in rows if r["Sonuç"] in ("Kazandı", "Kaybetti")]
+    spent = sum(float(r["Bedel"]) for r in done)
+    back = sum(float(r["Bedel"]) * float(r["Oran"]) for r in done if r["Sonuç"] == "Kazandı")
+    return {"n": len(done), "won": sum(r["Sonuç"] == "Kazandı" for r in done), "spent": spent, "net": back - spent,
+            "expected": sum(float(r["Olasılık %"]) for r in done) / 100.0}
+
+
+def render_coupon_tracker():
+    st.markdown("### 📒 Oynadığım kuponlar")
+    rows = st.session_state.setdefault("played_coupons", [])
+    limit = st.number_input("Günlük bütçem (TL)", min_value=0.0, value=200.0, step=50.0, key="cp_budget")
+    today = sum(float(r["Bedel"]) for r in rows if r["Tarih"] == time.strftime("%Y-%m-%d"))
+    if today > limit:
+        st.error(f"Bugün {today:,.0f} TL oynadın, belirlediğin bütçe {limit:,.0f} TL. Bugünlük burada bırak.")
+    else:
+        st.caption(f"Bugün oynanan: {today:,.0f} TL / {limit:,.0f} TL")
+    up = st.file_uploader("Kayıtlı takip dosyasını yükle (CSV)", type=["csv"], key="cp_track_up")
+    if up is not None and st.session_state.get("_track_loaded") != up.file_id:
+        try:
+            loaded = pd.read_csv(up)
+            need = ["Tarih", "Kupon", "Seçimler", "Oran", "Bedel", "Olasılık %", "Sonuç"]
+            if not set(need) <= set(loaded.columns):
+                raise ValueError("beklenen sütunlar yok")
+            rows.extend(r for r in loaded[need].to_dict("records") if r not in rows)
+            st.session_state["_track_loaded"] = up.file_id
+        except Exception as exc:
+            st.error(f"Takip dosyası okunamadı: {exc}")
+    if not rows:
+        st.caption("Henüz kayıtlı kupon yok.")
+        return
+    options = ["Bekliyor", "Kazandı", "Kaybetti", "İptal"]
+    for i, r in enumerate(rows):
+        c1, c2 = st.columns([4, 1])
+        c1.markdown(f"**{r['Tarih']} · {r['Kupon']}** · {float(r['Bedel']):.0f} TL · oran {float(r['Oran']):.2f}")
+        c1.caption(r["Seçimler"])
+        r["Sonuç"] = c2.selectbox("Sonuç", options, index=options.index(r["Sonuç"]) if r["Sonuç"] in options else 0,
+                                  key=f"cp_res_{i}")
+    t = coupon_summary(rows)
+    if t["n"]:
+        c1, c2, c3 = st.columns(3)
+        c1.metric("Sonuçlanan", f"{t['won']} / {t['n']} kazandı", help=f"Modelin beklediği: {t['expected']:.2f} kupon")
+        c2.metric("Yatırılan", f"{t['spent']:,.0f} TL")
+        c3.metric("Net", f"{t['net']:+,.0f} TL")
+    st.download_button("⬇️ Takibi kaydet (CSV)", pd.DataFrame(rows).to_csv(index=False).encode("utf-8-sig"),
+                       "kupon_takip.csv", key="cp_track_down")
+    st.caption("Uygulama kapanınca liste silinir; dosyayı indirip sonra yeniden yükle.")
+
+
 def render_coupon_section(mdata):
     st.markdown("### 🧾 Otomatik Kuponlar")
     only_upcoming = st.checkbox("Sadece başlamamış maçları al", value=True, key="cp_upcoming")
-    partial = st.checkbox("🔴 Düşük verili (lig ortalamasıyla hesaplanan) maçları da al", value=False, key="cp_partial")
+    partial = st.checkbox("🔴 Düşük verili maçları da al", value=False, key="cp_partial")
     pool = _coupon_pool(mdata, only_upcoming, partial)
+    _all = list(mdata.values())
+    _open = [d for d in _all if _coupon_is_upcoming(d.get("match", {}))]
+    _solid = [d for d in _open if not d.get("form_partial") and not d.get("form_missing")]
+    if len(pool) < 2:
+        st.warning(f"{len(_all)} maçın {len(_open)} tanesi henüz başlamadı, bunların {len(_solid)} tanesinde yeterli takım formu var.")
+        _diag = [d for d in st.session_state.get("_last_diagnostics", []) if str(d.get("provider", "")).startswith("Geçmiş")]
+        if _diag:
+            with st.expander("Form verisi neden alınamadı?"):
+                for d in _diag[:60]:
+                    st.caption(" · ".join(str(x) for x in (d.get("provider"), d.get("status"), d.get("detail")) if x))
+        if not partial:
+            # Takıma/maça özgü verisi olanlarla devam et; birbirinin aynısı genel ortalamalar kupona girmez.
+            pool = [p for p in _coupon_pool(mdata, only_upcoming, True)
+                    if not str(p[3].get("veri", "")).startswith("🔴")]
+            if pool:
+                st.warning("Kuponlar 🟠 düşük verili maçlarla hazırlandı; güvenilirliği düşüktür.")
     if not pool:
-        st.info("Kupona uygun maç yok. Maçların form verisi eksik olabilir ya da hepsi başlamış olabilir.")
+        st.info("Kupon hazırlanamadı. Maçların hepsi başladıysa ileri bir tarih seç."
+                if not _open else "Kupon hazırlanamadı: bu maçların takım verisi kaynaklardan gelmedi. "
+                "'🧹 Önbelleği temizle ve yeniden çek' düğmesini dene; sürerse yukarıdaki kaynak hatalarını kontrol et.")
         return
     st.caption(f"Kupona uygun maç sayısı: {len(pool)}")
     tab_b, tab_n, tab_s, tab_6, tab_k = st.tabs(
@@ -9058,8 +9267,11 @@ def render_coupon_section(mdata):
                     c3.metric("En az 1 kolon tutma", f"%{chance:.2f}")
                     texts[-1] += (f"\nSistem: {', '.join(map(str, systems))} | "
                                   f"Kolon: {columns} | Bedel: {columns * stake:.0f} TL")
+                    st.caption("iddaa'da oynarken Sistem bölümünden yukarıdaki kombinasyonları seç. Aşağıdaki hesap tek kolon içindir.")
                     st.caption("Bir kolonun tutması kâr ettiğiniz anlamına gelmez; "
                                "kazanç oranlara bağlıdır. Olasılıklar maçlar bağımsız sayılarak hesaplanır.")
+
+        render_play_panel("SÜRPRİZ KUPONU", picks[:3], mdata)
 
     with tab_b:
         size = st.number_input("Banko kuponunda kaç maç olsun?", min_value=2,
@@ -9078,6 +9290,7 @@ def render_coupon_section(mdata):
             if not all(p["strong"] for p in picks):
                 st.caption("🟡 işaretli seçimler banko kriterini (gerçek oran + model avantajı) geçmiyor.")
             texts.append(_coupon_text("BANKO KUPONU", picks))
+            render_play_panel("BANKO KUPONU", picks, mdata)
 
     with tab_n:
         size = st.number_input("Normal kuponda kaç maç olsun?", min_value=2,
@@ -9091,6 +9304,7 @@ def render_coupon_section(mdata):
             _coupon_table(picks)
             _combined_caption(picks)
             texts.append(_coupon_text("NORMAL KUPON", picks))
+            render_play_panel("NORMAL KUPON", picks, mdata)
 
     with tab_6:
         size = st.number_input("6+ kuponunda kaç maç olsun?", min_value=2,
@@ -9104,6 +9318,7 @@ def render_coupon_section(mdata):
             _coupon_table(picks)
             _combined_caption(picks)
             texts.append(_coupon_text("6+ GOL KUPONU", picks))
+            render_play_panel("6+ GOL KUPONU", picks, mdata)
 
     with tab_k:
         chosen_k = st.multiselect("Kupona girebilecek bahisler", list(_KG_COUPON_MARKETS),
@@ -9127,6 +9342,7 @@ def render_coupon_section(mdata):
                         _kg_coupon_table(picks)
                         _combined_caption(picks)
                         texts.append(_kg_coupon_text(f"KG SÜRPRİZ KUPONU — {mode.upper()}", picks))
+                        render_play_panel(f"KG SÜRPRİZ — {mode}", picks, mdata)
 
     if texts:
         st.download_button("⬇️ Kuponları indir (.txt)", "\n\n".join(texts),
@@ -9136,6 +9352,9 @@ def render_coupon_section(mdata):
 if st.session_state.matches and st.session_state.mdata:
     render_coupon_section(st.session_state.mdata)
     st.divider()
+
+render_coupon_tracker()
+st.divider()
 
 # ══════════════════════════════════════════════════════════════════
 # MAÇ LİSTESİ
