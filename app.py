@@ -2207,6 +2207,7 @@ def _espn_normalize(ev, key=None):
         "id": f"espn-{ev.get('id')}", "utcDate": ev.get("date", ""), "status": st_name,
         "homeTeam": team(home), "awayTeam": team(away),
         "score": {"fullTime": {"home": fh, "away": fa}, "halfTime": {"home": hh, "away": ha}},
+        "_odds": parse_espn_odds(comp.get("odds")), "_live": espn_live_stats(comp, sides) if state == "in" else None, "_fetched": time.time(),
         "_goals": [(str((x.get("team") or {}).get("id")), str(x["athletesInvolved"][0].get("id"))) for x in comp.get("details") or []
                    if x.get("scoringPlay") and not x.get("ownGoal") and not x.get("shootout") and x.get("athletesInvolved")],
         "_reds": [(str((x.get("team") or {}).get("id")), str(x["athletesInvolved"][0].get("id"))) for x in comp.get("details") or []
@@ -2217,7 +2218,14 @@ def _espn_normalize(ev, key=None):
 
 
 def _espn_get(path, params=None, key=None):
-    r = requests.get(f"{ESPN_BASE}/{path}", params=params or {}, timeout=20)
+    for attempt in (1, 2):  # geçici ağ/sunucu hatasında bir kez daha dene
+        try:
+            r = requests.get(f"{ESPN_BASE}/{path}", params=params or {}, timeout=20)
+            if r.status_code < 500 or attempt == 2:
+                break
+        except (requests.ConnectionError, requests.Timeout):
+            if attempt == 2:
+                raise
     r.raise_for_status()
     return [m for m in (_espn_normalize(e, key) for e in r.json().get("events") or []) if m]
 
@@ -2333,6 +2341,9 @@ def _merge_curated_fixture_rows(af_rows, hl_rows):
         if row.get("_source") == "espn":
             twin["_espn_ids"] = (row["homeTeam"]["id"], row["awayTeam"]["id"])
             twin["_espn_event"] = row["id"]
+            twin["_espn_odds"] = row.get("_odds")
+            twin["_live"] = row.get("_live") or twin.get("_live")
+            twin.setdefault("_fetched", row.get("_fetched"))
         for k, v in row.items():
             if k.startswith(("_hl_", "_af_")) and v is not None:
                 twin.setdefault(k, v)
@@ -2959,13 +2970,15 @@ def xg_from_odds(odds):
     except (AttributeError, KeyError, TypeError, ValueError, ZeroDivisionError):
         return None
     target = [x / sum(inv) for x in inv]
-    over = None
+    over, line = None, 2.5
     try:
         o, u = 1 / float(odds["o25_ov"]), 1 / float(odds["o25_un"])
         over = o / (o + u)
     except (KeyError, TypeError, ValueError, ZeroDivisionError):
-        pass
-    h, a = market_xg(target[0], target[1], over if over is not None else float("nan"))
+        if odds.get("line") in (1.5, 3.5) and odds.get("over") and odds.get("under"):
+            o, u = 1 / float(odds["over"]), 1 / float(odds["under"])
+            over, line = o / (o + u), odds["line"]
+    h, a = market_xg(target[0], target[1], over if over is not None else float("nan"), line)
     return float(h[0]), float(a[0])
 
 
@@ -3091,7 +3104,7 @@ def batch_model(hx, ax, hh, ha, state=None, ht=None, combo=None, c21=1.0, c12=1.
 _XG_GRID = None
 
 
-def market_xg(p1, px, over=None):
+def market_xg(p1, px, over=None, line=2.5):
     """Oran olasılıklarına en uygun gol beklentileri (dizi girdi)."""
     global _XG_GRID
     if _XG_GRID is None:
@@ -3099,8 +3112,9 @@ def market_xg(p1, px, over=None):
         h, a = (x.ravel() for x in np.meshgrid(g, g, indexing="ij"))
         d = _diff(_pmf(h, 9)[:, :, None] * _pmf(a, 9)[:, None, :])
         t = h + a
-        _XG_GRID = h, a, d[:, 9:].sum(1), d[:, 8], 1 - np.exp(-t) * (1 + t + t * t / 2)
-    h, a, home, draw, ov = _XG_GRID
+        _XG_GRID = h, a, d[:, 9:].sum(1), d[:, 8], t
+    h, a, home, draw, t = _XG_GRID
+    ov = 1 - np.exp(-t) * sum(t ** k / math.factorial(k) for k in range(int(line) + 1))
     p1, px = np.atleast_1d(p1).astype(float), np.atleast_1d(px).astype(float)
     over = np.full(len(p1), np.nan) if over is None else np.atleast_1d(over).astype(float)
     best = np.empty(len(p1), int)
@@ -3135,11 +3149,11 @@ def _training_table(seasons=3):
                 g = [_int_or_none(x.get(k)) for k in ("FTHG", "FTAG", "HTHG", "HTAG")]
                 if d is None or None in g or not x.get("HomeTeam") or not x.get("AwayTeam"):
                     continue
-                odds = [_safe_float(x.get(k)) for k in ("B365H", "B365D", "B365A", "B365>2.5", "B365<2.5")]
+                odds = [_safe_float(x.get(k)) for k in ("B365H", "B365D", "B365A", "B365>2.5", "B365<2.5", "MaxH", "MaxD", "MaxA", "Max>2.5", "Max<2.5")]
                 rows.append((d, x["HomeTeam"], x["AwayTeam"], *g, odds))
         rows.sort(key=lambda r: r[0])
         recent, back = defaultdict(lambda: deque(maxlen=10)), Comebacks()
-        ratings, fitted, pending = None, -99, []
+        ratings, fitted, pending, elo = None, -99, [], {}
         for i, (d, h, a, fh, fa, hh, ha, odds) in enumerate(rows):
             if pending and pending[0][0] < d:  # aynı günün sonuçları birbirine sızmasın
                 for r in pending:
@@ -3147,6 +3161,7 @@ def _training_table(seasons=3):
                     recent[r[1]].appendleft(m)
                     recent[r[2]].appendleft(m)
                     back.add(*r[1:7])
+                elo = fit_elo(pending, elo)
                 pending = []
             if d - fitted >= 14:
                 ratings, fitted = fit_ratings([r[:5] for r in rows[:i]], d), d
@@ -3159,16 +3174,17 @@ def _training_table(seasons=3):
                 continue
             n = min(fo["ht_n"], fd["ht_n"])
             inv = [1 / o if o and o > 1 else np.nan for o in odds]
-            s, t = sum(inv[:3]), sum(inv[3:])
+            s, t = sum(inv[:3]), sum(inv[3:5])
             out.append((d, x1, x2, *r, (fo["ht_avg_gf"] + fd["ht_avg_gc"]) / 2, (fd["ht_avg_gf"] + fo["ht_avg_gc"]) / 2,
                         min(0.70, n / (n + 6.0)), back.factor(h, a), back.factor(a, h),
-                        inv[0] / s, inv[1] / s, inv[3] / t, fh, fa, hh, ha))
+                        inv[0] / s, inv[1] / s, inv[3] / t, fh, fa, hh, ha,
+                        elo.get(h, 1500.0) - elo.get(a, 1500.0), *(o if o and o > 1 else np.nan for o in odds)))
     return np.array(sorted(out), float)
 
 
 def evaluate_engine(T):
     """Zaman sırasıyla: ilk %50 öğren, %25 seç, son %25 dürüst karşılaştır."""
-    d, f1, f2, r1, r2, e1, e2, bw, c21, c12, p1, px, ov, fh, fa, hh, ha = T.T
+    d, f1, f2, r1, r2, e1, e2, bw, c21, c12, p1, px, ov, fh, fa, hh, ha = T.T[:17]
     N = len(T)
     A, B, C = np.arange(N) < N * .5, (np.arange(N) >= N * .5) & (np.arange(N) < N * .75), np.arange(N) >= N * .75
     res = lambda x, y: np.where(x > y, "1", np.where(x < y, "2", "X"))
@@ -3248,8 +3264,13 @@ def train_engine(day):
     T = _training_table()
     if len(T) < 800:
         raise LookupError(f"yetersiz geçmiş maç ({len(T)})")
+    elo = train_elo(T)
+    if elo:
+        T[:, 3], T[:, 4] = elo_blend(T[:, 3], T[:, 4], T[:, 17], elo)
     P = evaluate_engine(T)
+    P["elo"] = elo if P["w"] else None
     P["markets"] = evaluate_markets(T, P)
+    P["value"] = evaluate_value(T, P)
     return P
 
 
@@ -3282,7 +3303,7 @@ def league_context(key, hl_id, before):
                 c[1] += x - y
                 c[2] += 1
     order = sorted(table, key=lambda t: (-table[t][0], -table[t][1]))
-    return {"ratings": fit_ratings(rows, day.toordinal()), "back": back, "table": table, "order": order,
+    return {"ratings": fit_ratings(rows, day.toordinal()), "elo": fit_elo(sorted(rows)), "back": back, "table": table, "order": order,
             "names": {r[i] for r in rows for i in (1, 2)}}
 
 
@@ -3320,7 +3341,7 @@ def render_model_card(P):
                                for n, k in (("Maç sonucu", "ms"), ("İY/MS", "iyms"), ("İY 2-1, 1-2, 2-2", "iy"))]),
                  hide_index=True, use_container_width=True)
     st.caption("Hata ne kadar küçükse tahmin o kadar iyi. Son sütun yalnızca modelin önceden görmediği maçlara dayanır.")
-    parts = [("Rakip gücü", f"%{P['w'] * 100:.0f} ağırlık" if P["w"] else None), ("Skora göre oyun", "açık" if P["state"] else None),
+    parts = [("Elo", "açık" if P.get("elo") else None), ("Rakip gücü", f"%{P['w'] * 100:.0f} ağırlık" if P["w"] else None), ("Skora göre oyun", "açık" if P["state"] else None),
              ("Geri dönüş karakteri", "açık" if P["char"] else None), ("Yüzde düzeltme", "açık" if P["ht"] else None),
              ("Piyasa oranı", f"%{(1 - P['keep']) * 100:.0f} ağırlık" if P["keep"] < 1 else None)]
     stat_grid([(n, v or "kapalı") for n, v in parts])
@@ -3393,8 +3414,8 @@ def settle_pick(pick, fh, fa, hh=None, ha=None):
     """True tuttu, False tutmadı, None ilk yarı skoru gerekli ama bilinmiyor / tanınmayan bahis."""
     sign = lambda x, y: "1" if x > y else "2" if x < y else "X"
     ht = hh is not None and ha is not None
-    if pick in BET_MARKETS:
-        kind, cond = BET_MARKETS[pick][2], BET_MARKETS[pick][4]
+    if pick in ALL_MARKETS:
+        kind, cond = ALL_MARKETS[pick][2], ALL_MARKETS[pick][4]
         return bool(cond(fh, fa)) if kind == "ft" else bool(cond(hh, ha)) if ht else None
     for mark, v in (("(1)", "1"), ("(X)", "X"), ("(2)", "2")):
         if pick.endswith(mark):
@@ -3430,31 +3451,14 @@ def ledger_settle():
     """Biten maçların sonuçlarını kaynaklardan bulur. Döner: (yeni sonuçlanan, hâlâ bekleyen)."""
     import datetime as _dt
     now = _dt.datetime.now(_dt.timezone.utc)
-    rows, cache, done, wait = ledger_load(), {}, 0, 0
-
-    def results(day, key):
-        if (day, key) not in cache:
-            found = list(espn_day(day, [key])) if key in _ESPN_CODES else []
-            if key == "de_3liga":
-                found += openliga_day(day)
-            if AF_KEY_DEFAULT and not _af_is_suspended(AF_KEY_DEFAULT):
-                if (day, None) not in cache:
-                    cache[(day, None)] = [af_normalize_fixture(x) for x in af_fixtures_by_date(AF_KEY_DEFAULT, day)]
-                found += [x for x in cache[(day, None)] if _AF_ID_TO_CURATED.get(x.get("_af_league_id")) == key]
-            if key in _CSV_HT or key in _CSV_FT:
-                found += [x for x in league_history("csv", key) if str(x["utcDate"])[:10] == day]
-            cache[(day, key)] = found
-        return cache[(day, key)]
+    rows, find, done, wait = ledger_load(), _result_finder(), 0, 0
     for r in rows:
         for p in r["picks"]:
             when = _match_datetime(p["utc"])
             if p["res"] is not None or not when or (now - when).total_seconds() < 6900:
                 wait += p["res"] is None
                 continue
-            probe = {"utcDate": p["utc"], "homeTeam": {"name": p["home"]}, "awayTeam": {"name": p["away"]}}
-            for m in results(when.date().isoformat(), p["key"]):
-                if not _same_fixture(probe, m):
-                    continue
+            for m in find(p["home"], p["away"], p["utc"], p["key"]):
                 if m["status"] in ("POSTPONED", "CANCELLED"):
                     p["res"], p["score"] = "iptal", "oynanmadı"
                     break
@@ -3687,7 +3691,7 @@ def _temper(p, base, fix):
 
 def evaluate_markets(T, P):
     """Banko bahislerini geçmişte sınar: ilk %75 ile yüzdeyi düzelt, son %25'te gerçekten tuttu mu bak."""
-    _d, f1, f2, r1, r2, e1, e2, bw, _c1, _c2, _p1, _px, _ov, fh, fa, hh, ha = T.T
+    _d, f1, f2, r1, r2, e1, e2, bw, _c1, _c2, _p1, _px, _ov, fh, fa, hh, ha = T.T[:17]
     w = P["w"]
     x, y = f1 * (1 - w) + r1 * w, f2 * (1 - w) + r2 * w
     ht = lambda e, v: np.clip(e * bw + v * HT_GOAL_SHARE * (1 - bw), 0.05, v * 0.65)
@@ -3759,22 +3763,7 @@ def parse_squads(data):
                             "red": num("redCards")})
         teams[str((t.get("team") or {}).get("id"))] = {"formation": t.get("formation"), "players": players}
 
-    def decimal(v):
-        try:
-            v = float(v)
-        except (TypeError, ValueError):
-            return None
-        return None if abs(v) < 100 else round(1 + (v / 100 if v > 0 else 100 / -v), 3)
-    odds = None
-    for o in data.get("pickcenter") or data.get("odds") or []:
-        if not isinstance(o, dict):
-            continue
-        three = [decimal((o.get(k) or {}).get("moneyLine")) for k in ("homeTeamOdds", "drawOdds", "awayTeamOdds")]
-        if all(three):
-            odds = {"o1": three[0], "ox": three[1], "o2": three[2], "line": o.get("overUnder"),
-                    "over": decimal(o.get("overOdds")), "under": decimal(o.get("underOdds")),
-                    "book": (o.get("provider") or {}).get("name", "ESPN")}
-            break
+    odds = parse_espn_odds(data.get("pickcenter") or data.get("odds"))
     return {"teams": teams, "odds": odds}
 
 
@@ -3870,18 +3859,19 @@ def _apply_deep(d, home, away, odds):
     keys = ("hxg", "axg", "h_htxg", "a_htxg", "stats", "top_ms", "top_ht", "score_model", "prompt")
     base = d.setdefault("base", {k: d.get(k) for k in keys})
     info, P = d.setdefault("engine", {}), st.session_state.get("_engine") or {}
-    hx, ax = base["hxg"], base["axg"]
     if odds and not (d.get("raw_odds") and info.get("mxg")):
         total = None
-        if odds["over"] and odds["under"] and odds["line"] == 2.5:
+        if odds["over"] and odds["under"] and odds["line"] in (1.5, 2.5, 3.5):
             total = (1 / odds["over"]) / (1 / odds["over"] + 1 / odds["under"])
         inv = [1 / odds[k] for k in ("o1", "ox", "o2")]
-        mx = market_xg(inv[0] / sum(inv), inv[1] / sum(inv), total if total else float("nan"))
+        mx = market_xg(inv[0] / sum(inv), inv[1] / sum(inv), total if total else float("nan"), odds["line"] if total else 2.5)
         info["mxg"] = float(mx[0][0]), float(mx[1][0])
-        keep = P.get("keep", 1.0)
+    info["squad"] = home["attack"] * away["defence"], away["attack"] * home["defence"]
+    hx, ax = (v * k for v, k in zip(info.get("own") or (base["hxg"], base["axg"]), info["squad"]))
+    if info.get("mxg"):
+        keep = P.get("keep", 0.15)
         hx, ax = (v * keep + m * (1 - keep) for v, m in zip((hx, ax), info["mxg"]))
-    hx2 = float(np.clip(hx * home["attack"] * away["defence"], 0.2, 4.8))
-    ax2 = float(np.clip(ax * away["attack"] * home["defence"], 0.2, 4.8))
+    hx2, ax2 = (float(np.clip(v, 0.2, 4.8)) for v in (hx, ax))
     model = compute_joint_score_model(hx2, ax2, base["h_htxg"] * hx2 / base["hxg"], base["a_htxg"] * ax2 / base["axg"],
                                       adjust=info.get("adjust"))
     if model:
@@ -3980,6 +3970,8 @@ def deep_lines(d):
         lines.append(f"{head}. " + (f"As oyunculardan eksik veya şüpheli: {out}." if out else "As oyunculardan eksik görünmüyor."))
         if r["attack"] < 0.995 or r["defence"] > 1.005:
             lines.append(f"{name} etkisi: hücum %{(r['attack'] - 1) * 100:+.0f}, rakibin gol beklentisi %{(r['defence'] - 1) * 100:+.0f}.")
+    if (d.get("engine") or {}).get("mxg") and any(v != 1 for v in d["engine"].get("squad", (1,))):
+        lines.append("Bu maçta gerçek oran var; piyasa eksikleri zaten fiyatladığı için kadro etkisi olasılığa sınırlı yansır.")
     if base.get("hxg"):
         lines.append(f"Beklenen gol: {base['hxg']:.2f}-{base['axg']:.2f} → {d['hxg']:.2f}-{d['axg']:.2f} (kadro ve piyasa sonrası).")
     if deep.get("odds"):
@@ -3991,10 +3983,10 @@ def deep_lines(d):
     return lines
 
 
-def render_deep(d):
+def render_deep(d, where="detay"):
     st.markdown("**🔬 Derin analiz**")
     deep = d.get("deep")
-    if st.button("🔬 Kadroları ve eksikleri incele" if not deep else "🔄 Kadroları yenile", key=f"deep_{d['match'].get('id')}",
+    if st.button("🔬 Kadroları ve eksikleri incele" if not deep else "🔄 Kadroları yenile", key=f"deep_{where}_{d['match'].get('id')}",
                  help="İlk 11'ler genelde maçtan yaklaşık 1 saat önce açıklanır; o zaman yenile."):
         run_deep_analysis([d])
         st.rerun()
@@ -4028,20 +4020,14 @@ def match_bets(name, home, away, d, groups=None):
     """Maçın bütün bahisleri: olasılık, kanıt ve kontroller."""
     if not d.get("top_ms") or not d.get("top_ht"):
         return []
-    P, deep, info = st.session_state.get("_engine") or {}, d.get("deep") or {}, d.get("engine") or {}
-    shift = (P.get("markets") or {}).get("shift", {})
-    mxg, market = info.get("mxg"), {}
-    if mxg:
-        market = _market_probs(*(np.array([v]) for v in (*mxg, mxg[0] * HT_GOAL_SHARE, mxg[1] * HT_GOAL_SHARE)))
-    oa, eo = d.get("odds_analysis") or {}, deep.get("odds") or {}
-    real = odds_provenance(oa.get("_source", "")).get("is_real", False) if oa else False
+    deep = d.get("deep") or {}
+    views, book = model_probs(d), market_book(d)
     known = bool(deep.get("home") and deep["home"]["known"] and deep["away"]["known"])
     out = []
     for code, (group, _label, kind, side, cond) in BET_MARKETS.items():
         if groups and group not in groups:
             continue
-        raw = sum(v for (h, a), v in d["top_ms" if kind == "ft" else "top_ht"] if cond(h, a)) / 100.0
-        p = float(_temper(raw, _MARKET_BASE[code], shift.get(code, (1.0, 0.0))))
+        p = float(views["final"].get(code, 0.0))
         ev = _evidence(code, d)
         n = ev[0][1] + ev[1][1]
         checks = {}
@@ -4051,18 +4037,16 @@ def match_bets(name, home, away, d, groups=None):
             loss = {"home": 1 - deep["home"]["attack"], "away": 1 - deep["away"]["attack"]}
             hurt = {"home": loss["home"], "away": loss["away"], "both": max(loss.values())}.get(side, 0.0)
             checks["kadro"] = hurt < 0.08
-        if market:
-            checks["piyasa"] = p - float(market[code][0]) <= 0.08
-        okey = {"MS 1": "o1", "MS 2": "o2", "2.5 Üst": "o25_ov", "2.5 Alt": "o25_un"}.get(code)
-        odds = _safe_float(oa.get(okey)) if real and okey else None
-        if not odds and eo:
-            odds = eo.get(okey) if okey in ("o1", "o2") else None
-            if eo.get("line") == 2.5 and code in ("2.5 Üst", "2.5 Alt"):
-                odds = eo.get("over" if code == "2.5 Üst" else "under")
+        if code in views["market"] and code in views["own"]:
+            checks["piyasa"] = abs(views["own"][code] - views["market"][code]) <= 0.08
+        odds = user_price(d, code) or (book.get(code) or (None,))[0]
+        ev_pct = p * odds - 1 if odds else None
+        if odds:
+            checks["deger"] = ev_pct >= -0.06  # şirket payından daha kötü fiyat istemeyiz
         why = [f"{home} maçlarında: son {ev[0][1]} maçın {ev[0][0]} tanesinde tuttu", f"{away} maçlarında: son {ev[1][1]} maçın {ev[1][0]} tanesinde tuttu"] if n else []
-        out.append({"match": name, "pick": code, "group": group, "pct": p * 100, "odds": odds, "checks": checks, "why": why,
+        out.append({"match": name, "pick": code, "group": group, "pct": p * 100, "odds": odds, "value": ev_pct, "checks": checks, "why": why,
                     "edge": p * math.log(max(p, 1e-6) / _MARKET_BASE[code]),
-                    "strong": p >= 0.70 and checks.get("form") is True and checks.get("kadro") is True and checks.get("piyasa") is not False
+                    "strong": p >= 0.70 and checks.get("form") is True and checks.get("kadro") is True and checks.get("piyasa") is not False and checks.get("deger") is not False
                               and not d.get("form_partial")})
     if not groups or "Oyuncu" in groups:
         out += player_picks(name, d)
@@ -4142,6 +4126,1055 @@ def settle_player(p):
     if not who or not who[0]["played"]:
         return "iptal"
     return who[0]["goals" if p["player"]["kind"] == "goal" else "sot"] >= 1
+
+
+# ══════════════════════════════════════════════════════════════════
+# DEĞER MOTORU — gerçek oran × güvenilir olasılık
+# Güvenilir olasılık = marjdan arındırılmış piyasa + modelin sınavda hak ettiği ağırlık.
+# ══════════════════════════════════════════════════════════════════
+EXTRA_MARKETS = {
+    "MS X": ("Maç sonucu", "Maç Sonucu: X", "ft", None, lambda h, a: h == a),
+    "Çifte Şans 12": ("Çifte şans", "Çifte Şans: 1-2", "ft", None, lambda h, a: h != a),
+    "1.5 Alt": ("Toplam gol", "1,5 Alt/Üst: Alt", "ft", None, lambda h, a: h + a <= 1),
+    "3.5 Üst": ("Toplam gol", "3,5 Alt/Üst: Üst", "ft", "both", lambda h, a: h + a >= 4),
+    "6+ Gol": ("Toplam gol", "Toplam Gol: 6+", "ft", "both", lambda h, a: h + a >= 6),
+    "Ev 0.5 Alt": ("Takım golü", "Ev Sahibi 0,5 Alt/Üst: Alt", "ft", None, lambda h, a: h == 0),
+    "Dep 0.5 Alt": ("Takım golü", "Deplasman 0,5 Alt/Üst: Alt", "ft", None, lambda h, a: a == 0),
+    "İlk Yarı 1": ("İlk yarı", "İlk Yarı Sonucu: 1", "ht", "home", lambda h, a: h > a),
+    "İlk Yarı X": ("İlk yarı", "İlk Yarı Sonucu: X", "ht", None, lambda h, a: h == a),
+    "İlk Yarı 2": ("İlk yarı", "İlk Yarı Sonucu: 2", "ht", "away", lambda h, a: a > h),
+    "İlk Yarı 1.5 Üst": ("İlk yarı", "İlk Yarı 1,5 Alt/Üst: Üst", "ht", "both", lambda h, a: h + a >= 2),
+    "İlk Yarı 0.5 Alt": ("İlk yarı", "İlk Yarı 0,5 Alt/Üst: Alt", "ht", None, lambda h, a: h + a == 0),
+}
+ALL_MARKETS = {**BET_MARKETS, **EXTRA_MARKETS}
+VALUE_CLASSES = ("🟢 Güçlü Value", "🟡 Orta Value", "⚪ Düşük Value", "➖ Value Yok", "❔ Veri Yetersiz")
+
+
+def american_to_decimal(v):
+    s = str(v if v is not None else "").strip().upper().replace("−", "-")
+    if s in ("EVEN", "EV"):
+        return 2.0
+    try:
+        x = float(s)
+    except ValueError:
+        return None
+    return None if not math.isfinite(x) or abs(x) < 100 else round(1 + (x / 100 if x > 0 else 100 / -x), 3)
+
+
+def parse_espn_odds(items):
+    """ESPN'deki bahis şirketi oranı; açılış oranı varsa o da alınır. Eksikse None (uydurulmaz)."""
+    for o in items or []:
+        if not isinstance(o, dict):
+            continue
+
+        def quote(when):
+            line = o.get("moneyline") or {}
+            tot = o.get("total") or {}
+            pick = lambda box, side: american_to_decimal((((box.get(side) or {}).get(when)) or {}).get("odds"))
+            old = when == "close"
+            three = [pick(line, s) or (american_to_decimal((o.get(k) or {}).get("moneyLine")) if old else None)
+                     for s, k in (("home", "homeTeamOdds"), ("draw", "drawOdds"), ("away", "awayTeamOdds"))]
+            text = str((((tot.get("over") or {}).get(when)) or {}).get("line") or "")
+            number = re.search(r"\d+(?:\.\d+)?", text)
+            return {"o1": three[0], "ox": three[1], "o2": three[2],
+                    "line": float(number.group()) if number else (o.get("overUnder") if old else None),
+                    "over": pick(tot, "over") or (american_to_decimal(o.get("overOdds")) if old else None),
+                    "under": pick(tot, "under") or (american_to_decimal(o.get("underOdds")) if old else None)}
+        now, first = quote("close"), quote("open")
+        if all(now[k] for k in ("o1", "ox", "o2")):
+            now["book"] = (o.get("provider") or {}).get("name", "ESPN")
+            now["open"] = first if all(first[k] for k in ("o1", "ox", "o2")) else None
+            return now
+    return None
+
+
+def odds_from_espn(o):
+    """ESPN oranını uygulamanın ortak oran biçimine çevirir."""
+    if not o:
+        return None
+    half = o.get("line") == 2.5
+    return {"o1": o["o1"], "ox": o["ox"], "o2": o["o2"], "o25_ov": o["over"] if half else None, "o25_un": o["under"] if half else None,
+            "line": o.get("line"), "over": o.get("over"), "under": o.get("under"), "open": o.get("open"),
+            "source": f"{o.get('book', 'ESPN')} (ESPN)"}
+
+
+def _prob_table(top_ms, top_ht):
+    """Skor dağılımlarından bütün bahislerin 0-1 arası olasılığı."""
+    out = {}
+    for k, v in ALL_MARKETS.items():
+        cells = top_ms if v[2] == "ft" else top_ht
+        out[k] = min(1.0, max(0.0, sum(p for (h, a), p in cells if v[4](h, a)) / 100.0))
+    return out
+
+
+def model_probs(d):
+    """Üç ayrı görüş: 'own' (takım gücü modeli), 'market' (marjsız piyasa), 'final' (güvenilir karışım)."""
+    sig = (d.get("hxg"), d.get("axg"), str(d.get("raw_odds")), bool(d.get("deep")))
+    if d.get("_probs") and d["_probs"][0] == sig:
+        return d["_probs"][1]
+    info, P = d.get("engine") or {}, st.session_state.get("_engine") or {}
+    shift = (P.get("markets") or {}).get("shift", {})
+    keep = (P.get("value") or {}).get("keep", 0.15)  # sınav yapılamadıysa temkinli varsayım
+    temper = lambda t: {k: float(_temper(p, _MARKET_BASE[k], shift[k])) if k in shift else p for k, p in t.items()}
+    own, own_model = {}, None
+    if info.get("own") and not d.get("form_partial"):
+        mult = info.get("squad", (1.0, 1.0))
+        x, y = (float(np.clip(v * m, 0.2, 4.8)) for v, m in zip(info["own"], mult))
+        own_model = compute_joint_score_model(x, y, x * HT_GOAL_SHARE, y * HT_GOAL_SHARE, adjust=info.get("adjust"))
+        if own_model:
+            own = temper(_prob_table(own_model["ms_mat"].items(), own_model["ht_mat"].items()))
+    market, quoted = {}, {}
+    if info.get("mxg"):
+        mx = info["mxg"]
+        m = compute_joint_score_model(*mx, mx[0] * HT_GOAL_SHARE, mx[1] * HT_GOAL_SHARE)
+        if m:
+            market = _prob_table(m["ms_mat"].items(), m["ht_mat"].items())
+    for label, (_price, _book, p) in market_book(d).items():
+        if p is not None:
+            market[label] = quoted[label] = p
+    base = temper(_prob_table(d.get("top_ms") or [], d.get("top_ht") or [])) if d.get("top_ms") else {}
+    special = {}
+    for src, table in ((own_model, own), (d.get("score_model"), special)):
+        if src:
+            table.update({f"İY/MS {k}": v / 100.0 for k, v in src["combos"].items()})
+            table.update({f"MS {h}-{a}": v / 100.0 for (h, a), v in src["ms_mat"].items()})
+            table.update({f"İY {h}-{a}": v / 100.0 for (h, a), v in src["ht_mat"].items()})
+            table["İY KG VAR / MS KG VAR"] = (src.get("kg_combo") or {}).get("VV", 0) / 100.0
+    final = dict(special, **base)
+    for k, q in market.items():
+        final[k] = keep * own[k] + (1 - keep) * q if k in own else q
+    out = {"own": own, "market": market, "final": final, "quoted": quoted}
+    d["_probs"] = sig, out
+    return out
+
+
+def market_book(d):
+    """Gerçek oranlar: bahis → (oran, şirket, marjdan arındırılmış olasılık). Oran yoksa bahis listede olmaz."""
+    out = {}
+
+    def group(keys, prices, book, pct=None):
+        good = [p if p and p > 1 else None for p in prices]
+        total = sum(1 / p for p in good) if all(good) else None
+        for i, (k, p) in enumerate(zip(keys, good)):
+            if p:
+                out.setdefault(k, (float(p), book, pct[i] if pct and pct[i] else (1 / p / total if total else None)))
+    raw, oa = d.get("raw_odds") or {}, d.get("odds_analysis") or {}
+    if not raw and oa.get("_source") == "manuel":
+        raw = {"o1": oa["o1"], "ox": oa["ox"], "o2": oa["o2"], "source": "manuel"}
+    if raw and odds_provenance(raw.get("source", "")).get("is_real"):
+        src, c = str(raw.get("source", ""))[:28], raw.get("consensus_probs") or {}
+        pct = [float(c[k]) / 100 if c.get(k) else None for k in ("p1", "px", "p2")]
+        group(("MS 1", "MS X", "MS 2"), [_safe_float(raw.get(k)) for k in ("o1", "ox", "o2")], src, pct if all(pct) else None)
+        group(("2.5 Üst", "2.5 Alt"), [_safe_float(raw.get(k)) for k in ("o25_ov", "o25_un")], src)
+        if raw.get("line") in (1.5, 3.5):
+            group((f"{raw['line']} Üst", f"{raw['line']} Alt"), [raw.get("over"), raw.get("under")], src)
+    eo = (d.get("deep") or {}).get("odds")
+    if eo:
+        group(("MS 1", "MS X", "MS 2"), [eo["o1"], eo["ox"], eo["o2"]], eo.get("book", "ESPN"))
+        if eo.get("line") in (1.5, 2.5, 3.5):
+            group((f"{eo['line']} Üst", f"{eo['line']} Alt"), [eo.get("over"), eo.get("under")], eo.get("book", "ESPN"))
+
+    def summary(box, names):
+        for raw_key, price in ((box or {}).get("best_odds") or {}).items():
+            label = names(raw_key)
+            pct = ((box.get("consensus_pct") or {}).get(raw_key))
+            if label and price and price > 1:
+                out.setdefault(label, (float(price), (box.get("best_book") or {}).get(raw_key, "?"), pct / 100 if pct else None))
+    b = d.get("btts_odds") or {}
+    summary(b.get("ms"), {"yes": "MS KG VAR", "no": "MS KG YOK"}.get)
+    summary(b.get("combo"), {"yes/yes": "İY KG VAR / MS KG VAR"}.get)
+    sp = (d.get("special_odds") or {}).get("markets") or {}
+    plain = lambda prefix: lambda k: None if k.startswith("__") else f"{prefix} {k}"
+    summary(sp.get("halftime_fulltime"), plain("İY/MS"))
+    summary(sp.get("correct_score"), plain("MS"))
+    summary(sp.get("correct_score_h1"), plain("İY"))
+    return out
+
+
+def classify_value(ev, enough):
+    if not enough or ev is None:
+        return VALUE_CLASSES[4]
+    return VALUE_CLASSES[0 if ev >= 0.05 else 1 if ev >= 0.02 else 2 if ev > 0 else 3]
+
+
+def risk_level(p):
+    return "Düşük" if p >= 0.6 else "Orta" if p >= 0.4 else "Yüksek" if p >= 0.15 else "Çok yüksek"
+
+
+def match_name(d):
+    return f"{d['match']['homeTeam']['name']} — {d['match']['awayTeam']['name']}"
+
+
+def user_price(d, label):
+    return (st.session_state.get("user_odds") or {}).get(f"{match_name(d)}|{label}")
+
+
+def value_rows(d):
+    """Maçın fiyatı bilinen her bahsi için olasılık, adil oran, EV, risk, güven ve sınıf."""
+    if d.get("form_missing") or not d.get("top_ms"):
+        return []
+    probs, book, out = model_probs(d), market_book(d), []
+    prefix = match_name(d) + "|"
+    mine = {k[len(prefix):]: v for k, v in (st.session_state.get("user_odds") or {}).items() if k.startswith(prefix)}
+    deep = d.get("deep") or {}
+    squad = bool(deep.get("home") and deep["home"]["known"] and deep["away"]["known"])
+    for label in dict.fromkeys([*book, *mine]):
+        price, source = (mine[label], "iddaa (senin girdiğin)") if label in mine else book[label][:2]
+        own, market, p = probs["own"].get(label), probs["market"].get(label), probs["final"].get(label)
+        if p is None or not price or price <= 1:
+            continue
+        ev = p * price - 1
+        enough = market is not None and not d.get("form_partial") and ev <= 0.25  # daha büyüğü hemen her zaman hatalı/eski orandır
+        notes = []
+        if market is None:
+            notes.append("karşılaştıracak piyasa oranı yok")
+        elif label not in probs["quoted"]:
+            notes.append("piyasa olasılığı maç oranlarından türetildi")
+        if d.get("form_partial"):
+            notes.append("takım verisi eksik")
+        if own is not None and own * price - 1 >= 0.05 and ev <= 0:
+            notes.append("model avantaj görüyor, piyasa onaylamıyor")
+        if ev > 0.15:
+            notes.append("avantaj gerçek olamayacak kadar büyük; oranı kontrol et")
+        trust = 0 if not enough or ev > 0.15 else 1 + (label in probs["quoted"]) + squad
+        out.append({"mid": d["match"]["id"], "Maç": match_name(d), "Lig": d.get("league_name", ""), "Saat": _when_text(d["match"]), "label": label,
+                    "Bahis": _iddaa_market(label), "own": own, "market": market, "p": p, "odds": float(price), "book": source,
+                    "fair": 1 / max(p, 1e-6), "ev": ev, "model_ev": own * price - 1 if own is not None else None,
+                    "risk": risk_level(p), "conf": ("Düşük", "Orta", "Yüksek", "Yüksek")[trust], "trust": trust,
+                    "cls": classify_value(ev, enough), "note": "; ".join(notes)})
+    return sorted(out, key=lambda r: (VALUE_CLASSES.index(r["cls"]), -r["ev"]))
+
+
+def evaluate_value(T, P):
+    """Değer sınavı: modelin görmediği son %25 maçta, gerçek oranlarla 1'er birim oynansaydı ne olurdu?"""
+    N = len(T)
+    f1, f2, r1, r2, fh, fa = (T[:, i] for i in (1, 2, 3, 4, 13, 14))
+    o, best = T[:, 18:23], T[:, 23:28]
+    w = P["w"]
+    x, y = f1 * (1 - w) + r1 * w, f2 * (1 - w) + r2 * w
+    grid = _pmf(x)[:, :, None] * _pmf(y)[:, None, :]
+    diff = _diff(grid)
+    over = (grid * _MARKET_MASK["2.5 Üst"]).sum((1, 2))
+    own = np.stack([diff[:, 9:].sum(1), diff[:, 8], diff[:, :8].sum(1), over, 1 - over], 1)
+    inv = 1 / o
+    mkt = np.concatenate([inv[:, :3] / inv[:, :3].sum(1, keepdims=True), inv[:, 3:] / inv[:, 3:].sum(1, keepdims=True)], 1)
+    win = np.stack([fh > fa, fh == fa, fh < fa, fh + fa > 2, fh + fa < 3], 1)
+    idx = np.arange(N)
+    B, C = (idx >= N * .5) & (idx < N * .75), idx >= N * .75
+    ok = ~np.isnan(mkt).any(1)
+    if (ok & C).sum() < 300:
+        return {"keep": 0.15, "rows": [], "model": [], "n": 0}
+    loss = lambda k, m: -np.log(np.clip(k * own + (1 - k) * mkt, 1e-9, 1))[:, :3][win[:, :3] & m[:, None]].mean()
+    keep = min((0.0, .05, .1, .15, .25, .35, .5, .75, 1.0), key=lambda k: loss(k, ok & B))
+
+    def table(p, price, names):
+        ev, out = p * price - 1, []
+        for name, lo, hi in names:
+            s = (ev >= lo) & (ev < hi) & (ok & C)[:, None] & (price > 1)
+            n = int(s.sum())
+            if n >= 30:
+                gain = np.where(win, price - 1, -1.0)[s]
+                out.append({"Sınıf": name, "Bahis": n, "Beklenen %": float(ev[s].mean() * 100), "Gerçek getiri %": float(gain.mean() * 100),
+                            "± hata": float(gain.std() / n ** .5 * 100)})
+        return out
+    classes = [(VALUE_CLASSES[0], .05, 9), (VALUE_CLASSES[1], .02, .05), (VALUE_CLASSES[2], 0, .02), (VALUE_CLASSES[3], -9, 0)]
+    price = np.where(np.isnan(best), o, best)
+    return {"keep": float(keep), "n": int((ok & C).sum()), "rows": table(keep * own + (1 - keep) * mkt, price, classes),
+            "model": table(own, o, [("EV %20+", .2, 9), ("EV %10-20", .1, .2), ("EV %5-10", .05, .1), ("EV %0-5", 0, .05)]),
+            "loss_own": float(loss(1.0, ok & C)), "loss_market": float(loss(0.0, ok & C)), "loss_mix": float(loss(keep, ok & C))}
+
+
+def fit_elo(rows, start=None):
+    """Takım Elo puanları; rows: (gün, ev, deplasman, ev golü, deplasman golü), tarih sıralı."""
+    elo = dict(start or {})
+    for _d, h, a, gh, ga in (r[:5] for r in rows):
+        x = elo.get(h, 1500.0) - elo.get(a, 1500.0)
+        step = 18 * math.log(abs(gh - ga) + 1.7) * ((1.0 if gh > ga else 0.5 if gh == ga else 0.0) - 1 / (1 + 10 ** (-(x + 65) / 400)))
+        elo[h], elo[a] = elo.get(h, 1500.0) + step, elo.get(a, 1500.0) - step
+    return elo
+
+
+def elo_probs(diff, coef):
+    """Elo farkından 1/X/2 olasılığı (çok sınıflı lojistik; X temel sınıf)."""
+    z = np.atleast_1d(diff) / 100.0
+    a, b = np.exp(np.clip(coef[0] + coef[1] * z, -20, 20)), np.exp(np.clip(coef[2] + coef[3] * z, -20, 20))
+    return np.stack([a, np.ones_like(a), b], 1) / (1 + a + b)[:, None]
+
+
+def elo_blend(x, y, diff, E):
+    """Güç modelinin 1X2 görüşünü Elo ile harmanlar, toplam gol görüşünü korur."""
+    grid = _pmf(x)[:, :, None] * _pmf(y)[:, None, :]
+    q = _diff(grid)
+    own = np.stack([q[:, 9:].sum(1), q[:, 8], q[:, :8].sum(1)], 1)
+    p = (1 - E["w"]) * own + E["w"] * elo_probs(diff, E["coef"])
+    return market_xg(p[:, 0], p[:, 1], (grid * _MARKET_MASK["2.5 Üst"]).sum((1, 2)))
+
+
+def train_elo(T):
+    """Elo katkısını sınar; son %25'te iyileştirmezse None."""
+    N = len(T)
+    r1, r2, z = T[:, 3], T[:, 4], T[:, 17]
+    y = np.where(T[:, 13] > T[:, 14], 0, np.where(T[:, 13] == T[:, 14], 1, 2))
+    idx = np.arange(N)
+    A, B, C = idx < N * .5, (idx >= N * .5) & (idx < N * .75), idx >= N * .75
+    coef, X = np.array([0.5, 0.5, 0.0, -0.5]), np.stack([np.ones(N), z / 100.0], 1)
+    for _ in range(25):  # Newton
+        p = elo_probs(z, coef)[A]
+        g = np.concatenate([X[A].T @ ((y[A] == 0) - p[:, 0]), X[A].T @ ((y[A] == 2) - p[:, 2])])
+        block = lambda v: (X[A] * v[:, None]).T @ X[A]
+        H = np.block([[block(p[:, 0] * (1 - p[:, 0])), -block(p[:, 0] * p[:, 2])], [-block(p[:, 0] * p[:, 2]), block(p[:, 2] * (1 - p[:, 2]))]])
+        coef = coef + np.linalg.solve(H + np.eye(4), g)
+    q = _diff(_pmf(r1)[:, :, None] * _pmf(r2)[:, None, :])
+    own = np.stack([q[:, 9:].sum(1), q[:, 8], q[:, :8].sum(1)], 1)
+    e = elo_probs(z, coef)
+    loss = lambda w, m: -np.log(np.clip(((1 - w) * own + w * e)[idx, y], 1e-9, 1))[m].mean()
+    w = min((0.0, .25, .5, .75), key=lambda v: loss(v, B))
+    if w == 0 or loss(w, C) >= loss(0.0, C):
+        return None
+    return {"w": w, "coef": [float(c) for c in coef], "before": float(loss(0.0, C)), "after": float(loss(w, C))}
+
+
+# ── Kalıcı kayıt: tahminler, bahisler, kasa, oran geçmişi ──
+_STORE_FILE = os.environ.get("VERI_DOSYASI", "betanalyst_veri.json")
+_STORE_EMPTY = {"preds": {}, "bets": [], "bank": {}, "odds": {}, "prefs": {}}
+
+
+def store():
+    import json
+    if "store" not in st.session_state:
+        try:
+            with open(_STORE_FILE, encoding="utf-8") as f:
+                data = json.load(f)
+        except (OSError, ValueError):
+            data = {}
+        st.session_state["store"] = {k: data.get(k, type(v)()) for k, v in _STORE_EMPTY.items()}
+    return st.session_state["store"]
+
+
+def store_save():
+    import json
+    try:
+        with open(_STORE_FILE + ".tmp", "w", encoding="utf-8") as f:
+            json.dump(store(), f, ensure_ascii=False)
+        os.replace(_STORE_FILE + ".tmp", _STORE_FILE)
+    except OSError:
+        st.session_state["_store_error"] = True
+
+
+def _now_iso():
+    import datetime as _dt
+    return _dt.datetime.now(_dt.timezone.utc).isoformat(timespec="seconds")
+
+
+_RECORD_MARKETS = ("MS 1", "MS X", "MS 2", "1.5 Üst", "2.5 Üst", "3.5 Üst", "6+ Gol", "MS KG VAR", "Ev 1.5 Üst", "Dep 1.5 Üst",
+                   "İlk Yarı 1", "İlk Yarı X", "İlk Yarı 2", "İlk Yarı 0.5 Üst", "İlk Yarı 1.5 Üst")
+
+
+def record_predictions(mdata):
+    """Her maçın tahminini tarih-saatle bir kez yazar. Yazılmış tahmin sonradan DEĞİŞTİRİLMEZ;
+    kadro incelemesinden sonraki tahmin ayrı bir kayıt ('kadro') olur."""
+    preds, odds, now = store()["preds"], store()["odds"], _now_iso()
+    for d in mdata.values():
+        m = d["match"]
+        if d.get("form_missing") or not d.get("top_ms") or not _coupon_is_upcoming(m):
+            continue
+        confirmed = bool((d.get("deep") or {}).get("home") and d["deep"]["home"]["confirmed"] and d["deep"]["away"]["confirmed"])
+        name = f"{d.get('curated_key')}|{str(m.get('utcDate'))[:10]}|{match_name(d)}"
+        book = market_book(d)
+        if all(k in book for k in ("MS 1", "MS X", "MS 2")):
+            snap = [book[k][0] for k in ("MS 1", "MS X", "MS 2", "2.5 Üst", "2.5 Alt") if k in book]
+            hist = odds.setdefault(name, [])
+            if not hist or hist[-1][1:] != snap:
+                hist.append([now, *snap])
+        pid = f"{name}|{'kadro' if confirmed else 'ilk'}"
+        if pid in preds:
+            continue
+        probs, values = model_probs(d), {r["label"]: r for r in value_rows(d)}
+        keep = lambda t: {k: round(t[k], 4) for k in _RECORD_MARKETS if k in t}
+        preds[pid] = {"made": now, "utc": m.get("utcDate", ""), "stage": "kadro" if confirmed else "ilk", "key": d.get("curated_key"),
+                      "league": d.get("league_name", ""), "home": m["homeTeam"]["name"], "away": m["awayTeam"]["name"],
+                      "event": [_ESPN_CODES.get(d.get("curated_key")), str(m.get("_espn_event") or "").replace("espn-", "")],
+                      "weak": bool(d.get("form_partial")), "p": {k: keep(probs[k]) for k in ("own", "market", "final")},
+                      "odds": {k: [r["odds"], round(r["ev"], 4), r["cls"]] for k, r in values.items()}, "res": None}
+    limit = (date.today().toordinal() - 20)
+    for k in [k for k in odds if date.fromisoformat(k.split("|")[1]).toordinal() < limit]:
+        odds.pop(k)
+    store_save()
+
+
+def _result_finder():
+    """(maç, lig anahtarı) → biten/iptal edilen kaynak kaydı. Aynı gün ve lig bir kez sorgulanır."""
+    cache = {}
+
+    def results(day, key):
+        if (day, key) not in cache:
+            found = list(espn_day(day, [key])) if key in _ESPN_CODES else []
+            if key == "de_3liga":
+                found += openliga_day(day)
+            if AF_KEY_DEFAULT and not _af_is_suspended(AF_KEY_DEFAULT):
+                if (day, None) not in cache:
+                    cache[(day, None)] = [af_normalize_fixture(x) for x in af_fixtures_by_date(AF_KEY_DEFAULT, day)]
+                found += [x for x in cache[(day, None)] if _AF_ID_TO_CURATED.get(x.get("_af_league_id")) == key]
+            if key in _CSV_HT or key in _CSV_FT:
+                found += [x for x in league_history("csv", key) if str(x["utcDate"])[:10] == day]
+            cache[(day, key)] = found
+        return cache[(day, key)]
+
+    def find(home, away, utc, key):
+        when = _match_datetime(utc)
+        probe = {"utcDate": utc, "homeTeam": {"name": home}, "awayTeam": {"name": away}}
+        return [x for x in results(when.date().isoformat(), key) if _same_fixture(probe, x)] if when else []
+    return find
+
+
+def _age_seconds(utc):
+    import datetime as _dt
+    when = _match_datetime(utc)
+    return (_dt.datetime.now(_dt.timezone.utc) - when).total_seconds() if when else 0
+
+
+def settle_store():
+    """Biten maçların tahmin ve bahislerini sonuçlandırır. Olasılıklara dokunmaz."""
+    find, data, done = _result_finder(), store(), 0
+    closing = {}
+    for pid, p in data["preds"].items():
+        if p["res"] or _age_seconds(p["utc"]) < 6900:
+            continue
+        for m in find(p["home"], p["away"], p["utc"], p["key"]):
+            ft, ht = m["score"]["fullTime"], m["score"].get("halfTime") or {}
+            if m["status"] in ("POSTPONED", "CANCELLED"):
+                p["res"] = {"void": True}
+            elif m["status"] == "FINISHED" and ft.get("home") is not None:
+                if p["res"] and p["res"].get("ht"):
+                    continue
+                p["res"] = {"ft": [ft["home"], ft["away"]], "ht": [ht["home"], ht["away"]] if ht.get("home") is not None else None}
+        if not p["res"] and _age_seconds(p["utc"]) > 7 * 86400:
+            p["res"] = {"void": True}
+        if p["res"] and not p["res"].get("void"):
+            done += 1
+            code, event = (p.get("event") or [None, None])[:2]
+            if p.get("odds") and code and event:  # kapanış oranı
+                if (code, event) not in closing and len(closing) < 80:
+                    try:
+                        o = _espn_summary_final(code, event)["odds"]
+                    except Exception:
+                        o = None
+                    closing[code, event] = o
+                o = closing.get((code, event))
+                if o:
+                    p["close"] = {"MS 1": o["o1"], "MS X": o["ox"], "MS 2": o["o2"]}
+                    if o.get("line") in (1.5, 2.5, 3.5) and o.get("over") and o.get("under"):
+                        p["close"].update({f"{o['line']} Üst": o["over"], f"{o['line']} Alt": o["under"]})
+    for b in data["bets"]:
+        if b["res"] != "Bekliyor" or not b.get("picks"):
+            continue
+        for p in b["picks"]:
+            if p.get("res") or _age_seconds(p["utc"]) < 6900:
+                continue
+            for m in find(p["home"], p["away"], p["utc"], p["key"]):
+                ft, ht = m["score"]["fullTime"], m["score"].get("halfTime") or {}
+                if m["status"] in ("POSTPONED", "CANCELLED"):
+                    p["res"] = "iptal"
+                elif m["status"] == "FINISHED":
+                    hit = settle_player(p) if p.get("player") else settle_pick(p["pick"], ft["home"], ft["away"], ht.get("home"), ht.get("away"))
+                    if hit is not None:
+                        p["res"] = hit if hit == "iptal" else "tuttu" if hit else "tutmadı"
+                if p.get("res"):
+                    break
+        states = [p.get("res") for p in b["picks"]]
+        if "tutmadı" in states:
+            b["res"] = "Kaybetti"
+        elif all(states):
+            if all(s == "iptal" for s in states):
+                b["res"] = "İptal"
+            else:
+                b["res"] = "Kazandı"
+                for p in b["picks"]:
+                    if p["res"] == "iptal" and p.get("odds"):  # iptal edilen maçın oranı 1 sayılır
+                        b["odds"] = round(b["odds"] / p["odds"], 3)
+        done += b["res"] != "Bekliyor"
+    store_save()
+    return done
+
+
+# ── Ölçüm ──
+def _hit(label, res):
+    ht = res.get("ht") or [None, None]
+    return settle_pick(label, *res["ft"], *ht)
+
+
+def prediction_events(preds, source="final"):
+    """Sonuçlanmış her (tahmin, bahis) çifti: olasılık, tuttu mu, oran, EV, kapanış."""
+    out = []
+    for p in preds.values():
+        if not p.get("res") or p["res"].get("void"):
+            continue
+        for label, q in p["p"].get(source, {}).items():
+            hit = _hit(label, p["res"])
+            if hit is None:
+                continue
+            quote = (p.get("odds") or {}).get(label) or [None, None, None]
+            out.append({"label": label, "group": (ALL_MARKETS.get(label) or ("Diğer",))[0], "league": p["league"], "stage": p["stage"],
+                        "p": min(1 - 1e-6, max(1e-6, q)), "hit": bool(hit), "odds": quote[0], "ev": quote[1], "utc": p["utc"],
+                        "close": (p.get("close") or {}).get(label)})
+    return out
+
+
+def measure(events):
+    """Brier, log loss, kalibrasyon ve (oran varsa) düz bahis getirisi ile CLV."""
+    if not events:
+        return None
+    p, y = np.array([e["p"] for e in events]), np.array([e["hit"] for e in events], float)
+    bets = [e for e in events if e["odds"] and (e["ev"] or 0) > 0]
+    clv = [e["odds"] / e["close"] - 1 for e in bets if e["close"]]
+    return {"n": len(events), "expected": float(p.mean() * 100), "actual": float(y.mean() * 100), "gap": float((y.mean() - p.mean()) * 100),
+            "brier": float(((p - y) ** 2).mean()), "logloss": float(-(y * np.log(p) + (1 - y) * np.log(1 - p)).mean()), "bets": len(bets),
+            "roi": float(np.mean([e["odds"] - 1 if e["hit"] else -1 for e in bets]) * 100) if bets else None,
+            "clv": float(np.mean(clv) * 100) if clv else None}
+
+
+def calibration_table(events, width=0.1):
+    bins = {}
+    for e in events:
+        bins.setdefault(min(int(e["p"] / width), int(1 / width) - 1), []).append(e)
+    return [{"Tahmin %": round(np.mean([e["p"] for e in v]) * 100, 1), "Gerçekleşen %": round(np.mean([e["hit"] for e in v]) * 100, 1),
+             "Sayı": len(v)} for _k, v in sorted(bins.items()) if len(v) >= 10]
+
+
+# ── Kasa ──
+_BANK_DEFAULT = {"budget": 1000.0, "daily": 50.0, "day_loss": 50.0, "week_loss": 150.0, "mode": "Sabit %1", "chase": True}
+
+
+def bank_settings():
+    bank = store()["bank"]
+    for k, v in _BANK_DEFAULT.items():
+        bank.setdefault(k, v)
+    return bank
+
+
+def bet_net(b):
+    if b["res"] == "Kazandı":
+        return b["stake"] * (b["odds"] - 1)
+    return -b["stake"] if b["res"] == "Kaybetti" else 0.0
+
+
+def bank_stats(bets, budget):
+    done = [b for b in bets if b["res"] in ("Kazandı", "Kaybetti")]
+    curve, peak, drop, total = [], budget, 0.0, budget
+    for b in sorted(done, key=lambda b: b["at"]):
+        total += bet_net(b)
+        peak = max(peak, total)
+        drop = max(drop, peak - total)
+        curve.append((b["at"], total - budget))
+    staked = sum(b["stake"] for b in done)
+    won, lost = sum(max(bet_net(b), 0) for b in done), -sum(min(bet_net(b), 0) for b in done)
+    return {"n": len(done), "open": sum(b["res"] == "Bekliyor" for b in bets), "open_stake": sum(b["stake"] for b in bets if b["res"] == "Bekliyor"),
+            "staked": staked, "won": won, "lost": lost, "net": won - lost, "bank": budget + won - lost,
+            "roi": (won - lost) / budget * 100 if budget else 0.0, "yield": (won - lost) / staked * 100 if staked else 0.0,
+            "rate": sum(b["res"] == "Kazandı" for b in done) / len(done) * 100 if done else 0.0, "drawdown": drop, "curve": curve}
+
+
+def bank_limits(bets, bank, now=None):
+    """Limit durumu. Kayıp telafisi için tutar artırma önerilmez; tersine uyarılır."""
+    import datetime as _dt
+    now = now or _dt.datetime.now(_dt.timezone(_dt.timedelta(hours=3)))
+    day = lambda b: (_match_datetime(b["at"]) or now).date()
+    today = [b for b in bets if day(b) == now.date()]
+    week = [b for b in bets if (now.date() - day(b)).days < 7]
+    staked = sum(b["stake"] for b in today if b["res"] != "İptal")
+    lost_day, lost_week = -sum(bet_net(b) for b in today), -sum(bet_net(b) for b in week)
+    why = []
+    if staked >= bank["daily"] > 0:
+        why.append(f"günlük bahis limitin doldu ({staked:,.0f} / {bank['daily']:,.0f} TL)")
+    if lost_day >= bank["day_loss"] > 0:
+        why.append(f"günlük zarar limitine ulaştın ({lost_day:,.0f} / {bank['day_loss']:,.0f} TL)")
+    if lost_week >= bank["week_loss"] > 0:
+        why.append(f"haftalık zarar limitine ulaştın ({lost_week:,.0f} / {bank['week_loss']:,.0f} TL)")
+    return {"blocked": bool(why), "why": why, "staked": staked, "left": max(0.0, bank["daily"] - staked), "lost_day": lost_day, "lost_week": lost_week}
+
+
+def suggest_stake(p, odds, bank, current, left):
+    """Önerilen üst sınır: sabit oran ya da çeyrek Kelly; hiçbir zaman kasanın %2'sini ve günlük limiti aşmaz."""
+    if p * odds <= 1 or current <= 0:
+        return 0.0
+    flat = current * 0.01
+    amount = flat if bank["mode"] == "Sabit %1" else min((p * odds - 1) / (odds - 1) * 0.25, 0.02) * current
+    if p < 0.10:
+        amount = min(amount, current * 0.005)
+    return max(0.0, min(amount, left))
+
+
+def value_proven(cls="🟢 Güçlü Value"):
+    """Bu sınıftaki bahisler geçmiş sınavda (hata payı düşülünce) kâr etti mi?"""
+    rows = ((st.session_state.get("_engine") or {}).get("value") or {}).get("rows") or []
+    row = next((r for r in rows if r["Sınıf"] == cls), None)
+    return None if not row else row["Gerçek getiri %"] - row["± hata"] > 0
+
+
+# ── Kupon matematiği ──
+def joint_probability(d, labels):
+    """Aynı maçtaki birden çok seçimin BİRLİKTE tutma olasılığı (ilk yarı × ikinci yarı dağılımından, bağımsızlık varsayılmaz)."""
+    sm = d.get("score_model")
+    if not sm:
+        return None
+    adjust = (d.get("engine") or {}).get("adjust") or {}
+    state, combo = adjust.get("state") or {}, adjust.get("combo") or {}
+    side = lambda h, a: "1" if h > a else "2" if h < a else "X"
+    second = {s: score_mat(sm["second_half_xg_home"] * state.get(s, (1, 1))[0], sm["second_half_xg_away"] * state.get(s, (1, 1))[1],
+                           min(7, sm["max_goals_per_half"])) for s in "1X2"}
+    total = hit = 0.0
+    memo = {}
+    for (hh, ha), p1 in sm["ht_mat"].items():
+        if p1 < 1e-4:
+            continue
+        s = side(hh, ha)
+        for (x, y), p2 in second[s].items():
+            fh, fa = hh + x, ha + y
+            p = p1 * p2 * combo.get(f"{s}/{side(fh, fa)}", 1.0)
+            total += p
+            key = (fh, fa, hh, ha)
+            if key not in memo:
+                memo[key] = all(settle_pick(k, fh, fa, hh, ha) for k in labels)
+            hit += p * memo[key]
+    return hit / total if total else None
+
+
+def price_pick(p, mdata):
+    """Seçime gerçek oran ekler (önce senin girdiğin iddaa oranı)."""
+    d = next((x for x in mdata.values() if match_name(x) == p["match"]), None)
+    if not d:
+        return p
+    label = {"(1)": "MS 1", "(X)": "MS X", "(2)": "MS 2"}.get(p["pick"][-3:], p["pick"])
+    price = user_price(d, label) or p.get("odds") or (market_book(d).get(label) or (None,))[0]
+    return dict(p, odds=price)
+
+
+def coupon_math(picks, mdata=None):
+    """Kuponun olasılığı, oranı ve EV'si. Aynı maçtan seçimler birlikte hesaplanır; oranı bilinmeyen varsa EV verilmez."""
+    picks = [price_pick(p, mdata) for p in picks] if mdata else picks
+    groups = {}
+    for p in picks:
+        groups.setdefault(p["match"], []).append(p)
+    chance, related = 1.0, False
+    for name, items in groups.items():
+        if len(items) == 1:
+            chance *= items[0]["pct"] / 100.0
+            continue
+        related = True
+        d = next((x for x in (mdata or {}).values() if match_name(x) == name), None)
+        joint = joint_probability(d, [i["pick"] for i in items]) if d else None
+        if joint is None:
+            return None
+        chance *= joint
+    missing = sum(not p.get("odds") for p in picks)
+    odds = math.prod(p["odds"] for p in picks) if not missing else None
+    return {"chance": chance, "odds": odds, "missing": missing, "related": related, "fair": 1 / max(chance, 1e-9),
+            "ev": chance * odds - 1 if odds else None, "risk": risk_level(chance)}
+
+
+def coupon_summary_box(picks, stake=100.0):
+    m = coupon_math(picks, st.session_state.get("mdata") or {})
+    if not m:
+        st.caption("Bu seçimler birlikte hesaplanamadı.")
+        return
+    stat_grid([("Kazanma olasılığı", f"%{m['chance'] * 100:.3g}"),
+               ("Toplam oran", f"{m['odds']:.2f}" if m["odds"] else "oran eksik"), ("Adil oran", f"{m['fair']:.2f}"),
+               ("Beklenen değer", f"%{m['ev'] * 100:+.1f}" if m["ev"] is not None else "—"),
+               (f"{stake:.0f} TL tutarsa", f"{m['odds'] * stake:,.0f} TL" if m["odds"] else "—"),
+               ("Olası kayıp", f"{stake:.0f} TL"), ("Risk", m["risk"])])
+    if m["missing"]:
+        st.caption(f"{m['missing']} seçimin gerçek oranı bulunamadı; bu yüzden toplam oran ve beklenen değer hesaplanmadı. "
+                   "iddaa oranlarını aşağıdaki oyna bölümünden girebilirsin.")
+    elif m["ev"] < 0:
+        st.caption("⚠️ Beklenen değer eksi: bu oranlarla uzun vadede kaybettirir.")
+    if m["related"]:
+        st.caption("Aynı maçtaki seçimler birbirine bağlıdır; olasılık birlikte hesaplandı. Bahis sitesi bu birleşimi farklı oranla verebilir.")
+
+
+# ── Canlı ──
+def espn_live_stats(comp, sides):
+    """ESPN anlık istatistikleri; olmayan alan listeye girmez (0 ya da %50 diye uydurulmaz)."""
+    names = {"possessionPct": "possession", "totalShots": "shots", "shotsOnTarget": "shots_on", "wonCorners": "corners", "foulsCommitted": "fouls"}
+    out = {}
+    for s, x in (("home", "h"), ("away", "a")):
+        for item in sides[s].get("statistics") or []:
+            if item.get("name") in names:
+                v = _safe_float(str(item.get("displayValue", "")).replace("%", ""))
+                if v is not None:
+                    out[f"{names[item['name']]}_{x}"] = v
+    if out or comp.get("details"):
+        ids = {str((sides[s].get("team") or {}).get("id")): x for s, x in (("home", "h"), ("away", "a"))}
+        for x in "ha":
+            out[f"red_{x}"] = sum(bool(e.get("redCard")) for e in comp.get("details") or [] if ids.get(str((e.get("team") or {}).get("id"))) == x)
+    return out
+
+
+def live_feed(m):
+    """Sofascore varsa o, yoksa ESPN. Döner: (istatistikler, kaynak, gerçekten gelen alanlar)."""
+    _ev, raw = fetch_sofascore_live_event(m["homeTeam"]["name"], m["awayTeam"]["name"])
+    stats = parse_live_stats(raw)
+    if raw and raw.get("statistics"):
+        return stats, "Sofascore", {k for k, v in stats.items() if v and not (k.startswith("possession") and v == 50)}
+    espn = m.get("_live") or {}
+    stats.update(espn)
+    return stats, "ESPN" if espn else None, set(espn)
+
+
+def live_outlook(m, stats, have, hf, af):
+    """Kalan süre, skor, kırmızı kart ve isabetli şutla maçın geri kalanı."""
+    gf = lambda f, k, base: float(f.get(k) or base) if f else base
+    h, a = (int((m["score"]["fullTime"] or {}).get(k) or 0) for k in ("home", "away"))
+    minute = max(1, min(90, calc_live_minute(m)))
+    lh, la = (gf(hf, "avg_gf", 1.45) + gf(af, "avg_gc", 1.45)) / 2, (gf(af, "avg_gf", 1.15) + gf(hf, "avg_gc", 1.15)) / 2
+    lh, la = (lh * 6 + 1.45 * 4) / 10, (la * 6 + 1.15 * 4) / 10
+    first = 0.447  # gerçek arşiv: gollerin %44,7'si ilk yarıda
+    gone = first * minute / 47 if minute <= 45 else first + (1 - first) * (minute - 45) / 49
+    left = max(0.01, 1 - gone)
+    if {"shots_on_h", "shots_on_a"} <= have and minute >= 15:
+        for x, lam in (("h", lh), ("a", la)):  # bir gole ortalama 3,14 isabetli şut düşer
+            want = lam * gone * 3.14
+            k = float(np.clip(((stats[f"shots_on_{x}"] + 3) / (want + 3)) ** 0.5, 0.8, 1.25))
+            lh, la = (lh * k, la) if x == "h" else (lh, la * k)
+    rh, ra = int(stats.get("red_h") or 0), int(stats.get("red_a") or 0)
+    lh, la = lh * 0.7 ** rh * 1.2 ** ra, la * 0.7 ** ra * 1.2 ** rh
+    x, y = _pmf([lh * left])[0], _pmf([la * left])[0]
+    final = {(h + i, a + j): float(x[i] * y[j]) for i in range(9) for j in range(9)}
+    share = lambda f: sum(p for (u, v), p in final.items() if f(u, v))
+    return {"minute": minute, "score": (h, a), "left": lh * left + la * left, "red": (rh, ra),
+            "p": {"Gol olur": share(lambda u, v: u + v > h + a), "2 gol daha": share(lambda u, v: u + v > h + a + 1), "MS KG VAR": share(lambda u, v: u and v),
+                  "1.5 Üst": share(lambda u, v: u + v > 1), "2.5 Üst": share(lambda u, v: u + v > 2), "3.5 Üst": share(lambda u, v: u + v > 3),
+                  "MS 1": share(lambda u, v: u > v), "MS X": share(lambda u, v: u == v), "MS 2": share(lambda u, v: u < v)}}
+
+
+def align_live(lp, m, stats, have, hf, af):
+    """Canlı ekrandaki eski panellerin gol yüzdelerini tek hesaba (live_outlook) bağlar."""
+    out = live_outlook(m, stats, have, hf, af)
+    p = out["p"]
+    lp = dict(lp, p_next_goal=round(p["Gol olur"] * 100, 1), p_kg_var=round(p["MS KG VAR"] * 100, 1), expected_remaining=round(out["left"], 2))
+    for k, label in (("15", "1.5 Üst"), ("25", "2.5 Üst"), ("35", "3.5 Üst")):
+        lp[f"o{k}"], lp[f"u{k}"] = round(p[label] * 100, 1), round(100 - p[label] * 100, 1)
+    return lp
+
+
+def live_freshness(m):
+    """Veri güncel mi? Dakika 4 dakikadır ilerlemiyorsa ya da çekim eskiyse uyarı metni döner."""
+    seen, now = st.session_state.setdefault("_live_seen", {}), time.time()
+    sign = (calc_live_minute(m), str(m["score"]["fullTime"]))
+    old = seen.get(m["id"])
+    if not old or old[0] != sign:
+        seen[m["id"]] = old = (sign, now)
+    age = now - m.get("_fetched", now)
+    if age > 120:
+        return f"Veri {age / 60:.0f} dakika önce çekildi; yenilemeden bu yüzdelere güvenme."
+    if m.get("status") == "IN_PLAY" and sign[0] < 90 and now - old[1] > 240:
+        return f"Kaynaktaki dakika {(now - old[1]) / 60:.0f} dakikadır değişmiyor; veri donmuş olabilir."
+    return None
+
+
+def render_live_outlook(m, stats, source, have, hf, af):
+    out, stale = live_outlook(m, stats, have, hf, af), live_freshness(m)
+    st.markdown("**Kalan sürede ne olur?**")
+    if stale:
+        st.error("⏱️ " + stale)
+    names = {"MS KG VAR": "Karşılıklı gol", "1.5 Üst": "1,5 Üst biter", "2.5 Üst": "2,5 Üst biter", "3.5 Üst": "3,5 Üst biter"}
+    stat_grid([(names.get(k, k), f"%{v * 100:.0f}") for k, v in out["p"].items()])
+    missing = [n for k, n in (("possession_h", "topla oynama"), ("shots_on_h", "isabetli şut"), ("corners_h", "korner"), ("dangerous_h", "tehlikeli atak"))
+               if k not in have]
+    st.caption(f"İstatistik kaynağı: {source or 'yok'} · kalan gol beklentisi {out['left']:.2f}"
+               + (f" · kırmızı kart {out['red'][0]}-{out['red'][1]}" if sum(out["red"]) else "")
+               + (f" · veri yok: {', '.join(missing)}" if missing else "") + (" · takım formu yok, lig ortalaması kullanıldı" if not (hf and af) else ""))
+    if stale or not (hf and af):
+        return
+    preds = store()["preds"]  # 15 dakikalık her dilim için bir kez, sonradan değişmez
+    pid = f"{m.get('_curated_key')}|{str(m.get('utcDate'))[:10]}|{m['homeTeam']['name']} — {m['awayTeam']['name']}|canlı{out['minute'] // 15}"
+    if pid not in preds and out["minute"] < 88:
+        keep = {k: round(v, 4) for k, v in out["p"].items() if k in ALL_MARKETS and 0.02 < v < 0.98}
+        preds[pid] = {"made": _now_iso(), "utc": m.get("utcDate", ""), "stage": "canlı", "key": m.get("_curated_key"), "league": m.get("_curated_league_name", ""),
+                      "home": m["homeTeam"]["name"], "away": m["awayTeam"]["name"], "event": [None, None], "weak": False,
+                      "live": [out["minute"], *out["score"]], "p": {"final": keep}, "odds": {}, "res": None}
+        store_save()
+
+
+# ── Ekranlar ──
+def stat_grid(items):
+    st.markdown('<div class="st-grid">' + "".join(
+        f'<div class="st-box"><div>{label}</div><b>{value}</b></div>' for label, value in items) + "</div>",
+        unsafe_allow_html=True)
+
+
+def _blank():
+    """Boş hücrelerde 'None' yerine '—' (eski Streamlit sürümünde bu seçenek yoksa atlanır)."""
+    import inspect
+    return {"placeholder": "—"} if "placeholder" in inspect.signature(st.data_editor).parameters else {}
+
+
+def home_metrics(mdata):
+    bank, bets = bank_settings(), store()["bets"]
+    s = bank_stats(bets, bank["budget"])
+    rows = [r for d in mdata.values() for r in value_rows(d)] if mdata else []
+    events = prediction_events(store()["preds"])
+    single = [e for e in events if e["p"] >= 0.5]
+    stat_grid([("Analiz edilen maç", len(mdata or {})), ("Value bulunan", sum(r["cls"] in VALUE_CLASSES[:3] for r in rows)),
+               ("Güçlü value", sum(r["cls"] == VALUE_CLASSES[0] for r in rows)), ("Açık kupon", s["open"]),
+               ("Kasa", f"{s['bank']:,.0f} TL"), ("Net", f"{s['net']:+,.0f} TL"),
+               ("Tahmin başarısı", f"%{np.mean([e['hit'] for e in single]) * 100:.0f}" if len(single) >= 20 else "veri az")])
+
+
+def _value_exam_note():
+    V = (st.session_state.get("_engine") or {}).get("value") or {}
+    row = next((r for r in V.get("rows", []) if r["Sınıf"] == VALUE_CLASSES[0]), None)
+    if row and row["Gerçek getiri %"] <= 0:
+        st.warning(f"**Dikkat:** geçmiş {V['n']} maçlık sınavda 'Güçlü Value' görünen {row['Bahis']} bahis %{row['Gerçek getiri %']:+.1f} getirdi. "
+                   "Yani bu etiket tek başına para kazandırmadı; bahsi önce kâğıt üzerinde izle.")
+    elif row:
+        st.info(f"Geçmiş sınavda 'Güçlü Value' sınıfı {row['Bahis']} bahiste %{row['Gerçek getiri %']:+.1f} (±{row['± hata']:.1f}) getirdi.")
+    elif not V.get("n"):
+        st.caption("Değer sınavı bu oturumda yapılamadı (geçmiş oran verisi gelmedi); 'Value' etiketlerini kanıtlanmış sayma.")
+
+
+def render_radar(mdata):
+    rows = [r for d in mdata.values() if _coupon_is_upcoming(d["match"]) for r in value_rows(d)]
+    no_price = sum(not market_book(d) for d in mdata.values() if _coupon_is_upcoming(d["match"]))
+    _value_exam_note()
+    c1, c2, c3 = st.columns([2, 1, 1], vertical_alignment="bottom")
+    classes = c1.multiselect("Sınıf", VALUE_CLASSES, default=list(VALUE_CLASSES[:4]), key="radar_cls")
+    groups = c2.selectbox("Bahis türü", ["Tümü"] + sorted({(ALL_MARKETS.get(r["label"]) or ("Skor ve İY/MS",))[0] for r in rows}), key="radar_group")
+    only_model = c3.toggle("Yalnız modelin avantaj gördükleri", key="radar_model", help="Piyasanın onaylamadıkları dahil. Geçmişte bunlar kaybettirdi.")
+    shown = [r for r in rows if r["cls"] in classes and (groups == "Tümü" or (ALL_MARKETS.get(r["label"]) or ("Skor ve İY/MS",))[0] == groups)
+             and (not only_model or (r["model_ev"] or 0) > 0)]
+    shown.sort(key=lambda r: (VALUE_CLASSES.index(r["cls"]), -r["trust"], -r["ev"]))
+    if not rows:
+        st.info("Gerçek oranı bulunan, başlamamış maç yok. Oranı olmayan maç için değer hesaplanmaz; iddaa oranını aşağıdan girebilirsin.")
+    elif not shown:
+        st.info("Bu filtreye uyan bahis yok.")
+    else:
+        pct = lambda v: round(v * 100, 1) if v is not None else None
+        df = pd.DataFrame([{"Maç": r["Maç"], "Bahis türü": r["Bahis"], "Value": r["cls"], "EV": pct(r["ev"]), "Güvenilir olasılık": pct(r["p"]),
+                            "Gerçek oran": r["odds"], "iddaa oranı": user_price(mdata[r["mid"]], r["label"]) if r["mid"] in mdata else None,
+                            "Adil oran": round(r["fair"], 2), "Güven": r["conf"], "Risk": r["risk"], "Lig": r["Lig"], "Saat": r["Saat"],
+                            "Yalnız model": pct(r["own"]), "Piyasa (marjsız)": pct(r["market"]), "Yalnız model EV": pct(r["model_ev"]),
+                            "Oran kaynağı": r["book"], "Not": r["note"]} for r in shown[:150]])
+        ver = st.session_state.setdefault("_radar_ver", 0)
+        as_pct = lambda n: st.column_config.NumberColumn(n, format="%.1f%%")
+        edited = st.data_editor(df, hide_index=True, use_container_width=True, key=f"radar_{ver}", height=min(560, 40 + 35 * len(df)), **_blank(),
+                                disabled=[c for c in df.columns if c != "iddaa oranı"],
+                                column_config={c: as_pct(c) for c in ("Güvenilir olasılık", "EV", "Yalnız model", "Piyasa (marjsız)", "Yalnız model EV")}
+                                | {"iddaa oranı": st.column_config.NumberColumn("iddaa oranı ✏️", min_value=1.01, max_value=1000.0, step=0.01, format="%.2f"),
+                                   "Gerçek oran": st.column_config.NumberColumn(format="%.2f"), "Adil oran": st.column_config.NumberColumn(format="%.2f")})
+        changed = False
+        for r, old, new in zip(shown, df["iddaa oranı"], edited["iddaa oranı"]):
+            old, new = (None if v is None or pd.isna(v) else float(v) for v in (old, new))
+            if old != new:
+                changed = True
+                box, k = st.session_state.setdefault("user_odds", {}), f"{r['Maç']}|{r['label']}"
+                box.pop(k, None) if new is None else box.__setitem__(k, new)
+        if changed:
+            st.session_state["_radar_ver"] = ver + 1
+            st.rerun()
+        st.caption(f"{min(len(shown), 150)} bahis · '**iddaa oranı ✏️**' sütununa sitede gördüğün oranı yaz, EV ona göre yeniden hesaplanır. "
+                   "EV, piyasayı temel alan güvenilir olasılıkla hesaplanır; 'Yalnız model EV' sadece bilgi içindir.")
+    if no_price:
+        st.caption(f"{no_price} maçın gerçek oranı hiçbir kaynakta yok; bu maçlara değer hesabı yapılmadı.")
+    names = {match_name(d): d for d in mdata.values()}
+    pick = st.selectbox("Maçın ayrıntısını aç", ["—"] + list(names), key="radar_open")
+    if pick != "—":
+        d = names[pick]
+        render_match_summary(d)
+        render_value_detail(d, where="radar")
+        render_deep(d, where="radar")
+
+
+def render_value_detail(d, where="detay"):
+    """Maçın bütün bahis türleri; oranı olmayanlara sen iddaa oranı girebilirsin."""
+    if d.get("form_missing") or not d.get("top_ms"):
+        st.caption("Bu maç için olasılık hesaplanamadı.")
+        return
+    probs, values = model_probs(d), {r["label"]: r for r in value_rows(d)}
+    hist = store()["odds"].get(f"{d.get('curated_key')}|{str(d['match'].get('utcDate'))[:10]}|{match_name(d)}") or []
+    raw = d.get("raw_odds") or {}
+    first = raw.get("open")
+    start = [first["o1"], first["ox"], first["o2"]] if first else hist[0][1:4] if len(hist) > 1 else None
+    if start and raw.get("o1"):
+        move = lambda a, b: f"{a:.2f} → {b:.2f} " + ("↓" if b < a - 0.01 else "↑" if b > a + 0.01 else "=")
+        st.markdown("**Oran hareketi:** " + " · ".join(f"{n} {move(float(a), float(raw[k]))}" for n, a, k in zip("1X2", start, ("o1", "ox", "o2"))))
+        st.caption("Düşen oran, paranın o tarafa aktığını gösterir.")
+    else:
+        st.caption("Oran hareketi: açılış oranı kaynakta yok.")
+    labels = list(ALL_MARKETS) + [f"İY/MS {k}" for k in _COMBOS] + [f"MS {h}-{a}" for (h, a), _p in (d.get("top_ms") or [])[:10]]
+    labels += [k for k in values if k not in labels]
+    pct = lambda v: round(v * 100, 1) if v is not None else None
+    df = pd.DataFrame([{"Tür": (ALL_MARKETS.get(k) or ("Skor ve İY/MS",))[0], "Bahis": _iddaa_market(k), "Güvenilir olasılık": pct(probs["final"].get(k)),
+                        "Yalnız model": pct(probs["own"].get(k)), "Piyasa (marjsız)": pct(probs["market"].get(k)),
+                        "Adil oran": round(1 / max(probs["final"].get(k) or 1e-6, 1e-6), 2), "Gerçek oran": (market_book(d).get(k) or (None,))[0],
+                        "iddaa oranı": user_price(d, k), "EV": pct(values[k]["ev"]) if k in values else None,
+                        "Value": values[k]["cls"] if k in values else "oran yok"} for k in labels])
+    ver = st.session_state.setdefault("_detail_ver", 0)
+    as_pct = lambda: st.column_config.NumberColumn(format="%.1f%%")
+    edited = st.data_editor(df, hide_index=True, use_container_width=True, key=f"vd_{where}_{d['match']['id']}_{ver}", height=420, **_blank(),
+                            disabled=[c for c in df.columns if c != "iddaa oranı"],
+                            column_config={c: as_pct() for c in ("Güvenilir olasılık", "Yalnız model", "Piyasa (marjsız)", "EV")}
+                            | {"iddaa oranı": st.column_config.NumberColumn("iddaa oranı ✏️", min_value=1.01, max_value=1000.0, step=0.01, format="%.2f")})
+    changed = False
+    for k, old, new in zip(labels, df["iddaa oranı"], edited["iddaa oranı"]):
+        old, new = (None if v is None or pd.isna(v) else float(v) for v in (old, new))
+        if old != new:
+            changed = True
+            box, key = st.session_state.setdefault("user_odds", {}), f"{match_name(d)}|{k}"
+            box.pop(key, None) if new is None else box.__setitem__(key, new)
+    if changed:
+        st.session_state["_detail_ver"] = ver + 1
+        st.rerun()
+
+
+def add_bet(kind, picks, odds, stake, chance, mdata=None, text=""):
+    info = {match_name(d): d for d in (mdata or {}).values()}
+    rows = []
+    for p in picks:
+        d = info.get(p["match"])
+        if not d:
+            continue
+        m = d["match"]
+        rows.append({"match": p["match"], "pick": p["pick"], "pct": round(float(p["pct"]), 3), "odds": p.get("odds"), "home": m["homeTeam"]["name"],
+                     "away": m["awayTeam"]["name"], "utc": m.get("utcDate", ""), "key": d.get("curated_key"), "league": d.get("league_name", ""), "res": None,
+                     **({"player": p["player"], "event": p["event"]} if p.get("player") else {})})
+    store()["bets"].append({"at": _now_iso(), "kind": kind, "text": text or " / ".join(f"{p['match']}: {_iddaa_market(p['pick'])}" for p in picks),
+                            "picks": rows, "odds": float(odds), "stake": float(stake), "chance": float(chance), "res": "Bekliyor"})
+    store_save()
+
+
+def render_bank():
+    bank, bets = bank_settings(), store()["bets"]
+    with st.expander("⚙️ Kasa ve limitler", expanded=not bets):
+        c = st.columns(4)
+        new = {"budget": c[0].number_input("Toplam bahis bütçesi (TL)", 0.0, value=float(bank["budget"]), step=100.0, key="bk_budget"),
+               "daily": c[1].number_input("Günlük bahis limiti (TL)", 0.0, value=float(bank["daily"]), step=10.0, key="bk_daily"),
+               "day_loss": c[2].number_input("Günlük zarar limiti (TL)", 0.0, value=float(bank["day_loss"]), step=10.0, key="bk_dloss"),
+               "week_loss": c[3].number_input("Haftalık zarar limiti (TL)", 0.0, value=float(bank["week_loss"]), step=10.0, key="bk_wloss"),
+               "mode": st.radio("Tutar önerisi", ["Sabit %1", "Çeyrek Kelly (en çok %2)"], index=0 if bank["mode"] == "Sabit %1" else 1, horizontal=True, key="bk_mode")}
+        if any(bank[k] != v for k, v in new.items()):
+            bank.update(new)
+            store_save()
+    s, lim = bank_stats(bets, bank["budget"]), bank_limits(bets, bank)
+    if lim["blocked"]:
+        st.error("🛑 Bugünlük dur: " + "; ".join(lim["why"]) + ". Kaybı geri almak için tutarı artırma.")
+    stat_grid([("Güncel kasa", f"{s['bank']:,.0f} TL"), ("Net", f"{s['net']:+,.0f} TL"), ("Toplam oynanan", f"{s['staked']:,.0f} TL"),
+               ("Kazanç", f"{s['won']:,.0f} TL"), ("Kayıp", f"{s['lost']:,.0f} TL"), ("ROI (kasaya göre)", f"%{s['roi']:+.1f}"),
+               ("Yield (oynanana göre)", f"%{s['yield']:+.1f}"), ("Kazanma oranı", f"%{s['rate']:.0f}" if s["n"] else "—"),
+               ("En büyük düşüş", f"{s['drawdown']:,.0f} TL"), ("Bugün oynanan", f"{lim['staked']:,.0f} / {bank['daily']:,.0f} TL"),
+               ("Açık kupon", f"{s['open']} ({s['open_stake']:,.0f} TL)")])
+    if len(s["curve"]) >= 2:
+        st.markdown("**Zaman içinde kâr / zarar (TL)**")
+        st.line_chart(pd.DataFrame({"Net": [v for _t, v in s["curve"]]}, index=pd.to_datetime([t for t, _v in s["curve"]])), height=220)
+
+
+def render_performance():
+    preds = store()["preds"]
+    c1, c2, c3 = st.columns(3, vertical_alignment="bottom")
+    if c1.button("🔄 Sonuçları güncelle", use_container_width=True, key="perf_settle"):
+        with st.spinner("Sonuçlar aranıyor..."):
+            done = settle_store()
+            ledger_settle()
+        st.toast(f"{done} kayıt sonuçlandı.")
+    import json
+    c2.download_button("⬇️ Tüm verimi yedekle", json.dumps(dict(store(), ledger=ledger_load()), ensure_ascii=False), "betanalyst_veri.json",
+                       use_container_width=True, key="perf_down")
+    with c3.popover("⬆️ Yedeği yükle", use_container_width=True):
+        up = st.file_uploader("betanalyst_veri.json", type=["json"], key="perf_up")
+        if up is not None and st.session_state.get("_store_loaded") != up.file_id:
+            try:
+                data, now = json.load(up), store()
+                for k, v in data.get("preds", {}).items():
+                    now["preds"].setdefault(k, v)
+                have = {(b["at"], b["text"]) for b in now["bets"]}
+                now["bets"].extend(b for b in data.get("bets", []) if (b["at"], b["text"]) not in have)
+                now["bank"].update(data.get("bank", {}))
+                ids = {r["id"] for r in ledger_load()}
+                ledger_load().extend(r for r in data.get("ledger", []) if r["id"] not in ids)
+                store_save()
+                ledger_save(ledger_load())
+                st.session_state["_store_loaded"] = up.file_id
+                st.success("Yedek birleştirildi.")
+            except (ValueError, KeyError, TypeError, AttributeError):
+                st.error("Dosya okunamadı.")
+    if st.session_state.get("_store_error"):
+        st.warning("Veri diske yazılamıyor; kapatmadan önce yedek al.")
+    st.caption("Streamlit Cloud yeniden başlayınca kayıtlar silinebilir; yedeği düzenli indir.")
+    events = prediction_events(preds)
+    wait = sum(not p["res"] for p in preds.values())
+    st.markdown(f"**{len(preds)}** kayıtlı maç tahmini · **{wait}** sonucu bekleniyor · **{len(events)}** sonuçlanan bahis tahmini")
+    if len(events) < 30:
+        st.info("Ölçüm için en az birkaç günlük sonuç birikmeli. Maçları çektikçe tahminler kendiliğinden kaydedilir.")
+        return
+    if len({(e["utc"], e["league"]) for e in events}) < 100:
+        st.caption("Henüz az maç var; sayılar şansla büyük oynar.")
+    fmt = lambda v, s="{:+.1f}": s.format(v) if v is not None else "—"
+
+    def rows(key, name, data):
+        out = []
+        for g in sorted({e[key] for e in data}):
+            m = measure([e for e in data if e[key] == g])
+            out.append({name: g, "Tahmin": m["n"], "Beklenen %": round(m["expected"], 1), "Gerçekleşen %": round(m["actual"], 1), "Brier": round(m["brier"], 4),
+                        "Log loss": round(m["logloss"], 4), "Value bahis": m["bets"], "ROI %": fmt(m["roi"]), "CLV %": fmt(m["clv"])})
+        return out
+    st.markdown("**Hangi görüş daha isabetli?**")
+    compare = []
+    same = {(e["utc"], e["league"], e["label"]) for e in prediction_events(preds, "market")}
+    for src, name in (("own", "Yalnız model"), ("market", "Piyasa (marjsız)"), ("final", "Güvenilir karışım")):
+        m = measure([e for e in prediction_events(preds, src) if (e["utc"], e["league"], e["label"]) in same and e["stage"] != "canlı"])
+        if m:
+            compare.append({"Model": name, "Tahmin": m["n"], "Brier": round(m["brier"], 4), "Log loss": round(m["logloss"], 4)})
+    if compare:
+        st.dataframe(pd.DataFrame(compare), hide_index=True, use_container_width=True)
+        st.caption("Aynı maçlarda karşılaştırma; küçük sayı daha iyidir.")
+    for key, name in (("group", "Bahis türü"), ("league", "Lig"), ("stage", "Aşama")):
+        table = rows(key, name, events)
+        st.markdown(f"**{name} bazında**")
+        st.dataframe(pd.DataFrame(table), hide_index=True, use_container_width=True)
+        bad = [t[name] for t in table if t["Tahmin"] >= 60 and abs(t["Gerçekleşen %"] - t["Beklenen %"]) >= 5]
+        if bad:
+            st.warning(f"Tahmini tutmayan: {', '.join(map(str, bad))}. Beklenen ile gerçekleşen en az 5 puan ayrılıyor; bunlara güvenme.")
+    cal = calibration_table(events)
+    if len(cal) >= 3:
+        st.markdown("**Kalibrasyon: model ne dedi, ne oldu?**")
+        st.line_chart(pd.DataFrame(cal).set_index("Tahmin %")[["Gerçekleşen %"]].assign(**{"İdeal": [r["Tahmin %"] for r in cal]}), height=260)
+        st.caption("Çizgi ideale ne kadar yakınsa yüzdeler o kadar güvenilir.")
+    chart = [r for r in rows("group", "Bahis türü", events)]
+    st.markdown("**Bahis türüne göre beklenen ve gerçekleşen (%)**")
+    st.bar_chart(pd.DataFrame(chart).set_index("Bahis türü")[["Beklenen %", "Gerçekleşen %"]], stack=False, height=260)
+
+
+def render_value_exam(P):
+    V = (P or {}).get("value") or {}
+    if not V.get("n"):
+        return
+    st.markdown("#### Value bahisleri geçmişte kazandırdı mı?")
+    st.caption(f"Modelin görmediği {V['n']} gerçek maç, gerçek oranlar, her bahse 1 birim.")
+    c1, c2 = st.columns(2)
+    for col, title, rows in ((c1, "Güvenilir EV, piyasadaki en iyi oranla", V["rows"]), (c2, "Yalnız modelin EV'si, Bet365 oranıyla", V["model"])):
+        col.markdown(f"**{title}**")
+        col.dataframe(pd.DataFrame(rows).round(1), hide_index=True, use_container_width=True)
+    st.caption(f"1X2 tahmin hatası: yalnız model {V['loss_own']:.4f} · piyasa {V['loss_market']:.4f}. Küçük olan daha isabetlidir. "
+               f"Bu yüzden olasılıkta modelin ağırlığı %{V['keep'] * 100:.0f}.")
+    if P.get("elo"):
+        st.caption(f"Elo katkısı açık: hata {P['elo']['before']:.4f} → {P['elo']['after']:.4f}.")
+
+
+def render_builder(pool, mdata):
+    """Kendi kuponun: aynı maçtan birden çok seçim yapılabilir, bağımlılık hesaba katılır."""
+    options = {}
+    for name, _h, _a, d in pool:
+        probs = model_probs(d)["final"]
+        for k in [*ALL_MARKETS, *(f"İY/MS {c}" for c in _COMBOS)]:
+            if probs.get(k):
+                options[f"{name} · {_iddaa_market(k)} (%{probs[k] * 100:.0f})"] = {"match": name, "pick": k, "pct": probs[k] * 100}
+    chosen = st.multiselect("Seçimlerin (yazarak ara)", list(options), key="cp_own")
+    picks = [price_pick(options[c], mdata) for c in chosen if c in options]
+    if not picks:
+        st.info("Maç ya da bahis adı yazarak seçim ekle. Aynı maçtan birden çok seçim yapabilirsin.")
+        return None
+    _coupon_table(picks)
+    coupon_summary_box(picks)
+    return picks
 
 
 # ══════════════════════════════════════════════════════════════════
@@ -6424,6 +7457,8 @@ def odds_provenance(odds_source: str):
         return {"cls": "bet365", "icon": f"🟢 {odds_source[:24]}", "is_real": True, "label": "GERÇEK ORAN"}
     if "football-data.co.uk" in s:
         return {"cls": "bet365", "icon": f"📊 {odds_source[:24]}", "is_real": True, "label": "GERÇEK ORAN"}
+    if "(espn)" in s:
+        return {"cls": "", "icon": f"🟢 {odds_source[:24]}", "is_real": True, "label": "GERÇEK ORAN"}
     if "sofascore" in s:
         return {"cls": "", "icon": f"📊 {odds_source[:24]}", "is_real": True, "label": "GERÇEK ORAN"}
     if s == "manuel":
@@ -6769,11 +7804,11 @@ def analyze_odds(o1, ox, o2, model_stats, h_name, a_name, market_consensus=None)
         if o1f < 1.50 and model_stats["p1"] >= 60:
             signals.append(f"🟢 {h_name} favorilik modelle örtüşüyor (%{model_stats['p1']}) — güvenilir")
         if 2.40 <= o2f <= 3.80 and model_stats["p2"] >= imp["p2"] + 6:
-            signals.append(f"💎 {a_name} {o2f} oranda VALUE — model %{model_stats['p2']} ama piyasa %{imp['p2']}")
+            signals.append(f"💎 {a_name} {o2f} oranda model piyasadan iyimser (tek başına value sayılmaz) — model %{model_stats['p2']} ama piyasa %{imp['p2']}")
         if 2.40 <= o1f <= 3.80 and model_stats["p1"] >= imp["p1"] + 6:
-            signals.append(f"💎 {h_name} {o1f} oranda VALUE — model %{model_stats['p1']} ama piyasa %{imp['p1']}")
+            signals.append(f"💎 {h_name} {o1f} oranda model piyasadan iyimser (tek başına value sayılmaz) — model %{model_stats['p1']} ama piyasa %{imp['p1']}")
         if oxf < 3.20 and model_stats["px"] >= imp["px"] + 8:
-            signals.append(f"💎 Beraberlik {oxf} oranda VALUE — model %{model_stats['px']}")
+            signals.append(f"💎 Beraberlik {oxf} oranda model piyasadan iyimser (tek başına value sayılmaz) — model %{model_stats['px']}")
         if o1f > 4.0 and o2f > 4.0:
             signals.append("⚡ Her iki takım da yüksek oranlı — tamamen açık maç")
     except:
@@ -8985,9 +10020,8 @@ if app_mode == "🔴 Canlı Maçlar":
             except:
                 minute_int = 45
             bar.progress((idx) / total, text=f"({idx+1}/{total}) {lhn} – {lan}")
-            ss_ev, ss_raw = fetch_sofascore_live_event(lhn, lan)
-            lstats = parse_live_stats(ss_raw)
-            lp_    = calc_live_goal_probability(lstats, minute_int, lhsc, lasc, ld["hf"], ld["af"], league_code=_live_code(lm))
+            lstats, _src, _have = live_feed(lm)
+            lp_    = align_live(calc_live_goal_probability(lstats, minute_int, lhsc, lasc, ld["hf"], ld["af"], league_code=_live_code(lm)), lm, lstats, _have, ld["hf"], ld["af"])
             prompt = build_live_prompt(lhn, lan, minute_int, lhsc, lasc, ht_h, ht_a, lstats, lp_, ld["hf"], ld["af"], ld["h2h"], league_code=_live_code(lm))
             st.session_state["live_analyses"][lid] = groq_call(prompt)
             if idx < total - 1:
@@ -9027,15 +10061,14 @@ padding:2rem;text-align:center;color:#9ab2c8;font-size:.82rem">
             lhsc_ = lm_.get("score",{}).get("fullTime",{}).get("home") or 0
             lasc_ = lm_.get("score",{}).get("fullTime",{}).get("away") or 0
             min_  = calc_live_minute(lm_)
-            ss_ev_, ss_raw_ = fetch_sofascore_live_event(lm_["homeTeam"]["name"], lm_["awayTeam"]["name"])
-            lstat_ = parse_live_stats(ss_raw_)
+            lstat_, _src, _have = live_feed(lm_)
             lc_    = _live_code(lm_)
-            lp_    = calc_live_goal_probability(lstat_, min_, lhsc_, lasc_, ld["hf"], ld["af"], league_code=lc_)
+            lp_    = align_live(calc_live_goal_probability(lstat_, min_, lhsc_, lasc_, ld["hf"], ld["af"], league_code=lc_), lm_, lstat_, _have, ld["hf"], ld["af"])
             _sk=_ODDS_API_CURATED_SPORTS.get(lm_.get("_curated_key"))
             _lo=get_live_match_odds(ODDS_API_KEY_DEFAULT,_sk,lm_["homeTeam"]["name"],lm_["awayTeam"]["name"]) if _sk else None
-            match_bets = _get_all_bets(lp_, lm_["homeTeam"]["name"], lm_["awayTeam"]["name"],
+            _live_bets = _get_all_bets(lp_, lm_["homeTeam"]["name"], lm_["awayTeam"]["name"],
                                         lhsc_, lasc_, ld["hf"], ld["af"], league_code=lc_, live_odds=_lo)
-            for bp in match_bets[:2]:
+            for bp in _live_bets[:2]:
                 all_picks.append({
                     "lid": lid, "lm": lm_, "lp": lp_,
                     "match": f"{lm_['homeTeam']['name']} vs {lm_['awayTeam']['name']}",
@@ -9074,7 +10107,7 @@ padding:.7rem 1rem;display:flex;align-items:center;gap:10px">
 padding:1rem 1.2rem;margin-bottom:1rem">
   <div style="font-size:.78rem;font-weight:800;letter-spacing:.15em;color:#3ecf7a;
   text-transform:uppercase;margin-bottom:8px;display:flex;align-items:center;gap:6px">
-    🏆 ŞİMDİ AL — Aktif Canlı Tavsiyeler (Olasılığa Göre Sıralı)
+    En yüksek olasılıklı canlı seçenekler — oranı kontrol edilmedi
   </div>
   <div style="display:flex;flex-direction:column;gap:6px">
     {items_html}
@@ -9097,8 +10130,8 @@ padding:1rem 1.2rem;margin-bottom:1rem">
                 f"🔴 {lhn} {lhsc}–{lasc} {lan}  ·  {lmin}'  ·  {lm.get('_curated_league_name', '')}  {conf_badge}",
                 expanded=True
             ):
-                ss_ev, ss_raw = fetch_sofascore_live_event(lhn, lan)
-                live_stats    = parse_live_stats(ss_raw)
+                live_stats, _src, _have = live_feed(lm)
+                render_live_outlook(lm, live_stats, _src, _have, ld["hf"], ld["af"])
 
                 try:
                     minute_int = _safe_minute(lmin)
@@ -9108,7 +10141,7 @@ padding:1rem 1.2rem;margin-bottom:1rem">
                 ht_h = lm.get("score",{}).get("halfTime",{}).get("home") or 0
                 ht_a = lm.get("score",{}).get("halfTime",{}).get("away") or 0
 
-                lp = calc_live_goal_probability(live_stats, minute_int, lhsc, lasc, ld["hf"], ld["af"], league_code=_live_code(lm))
+                lp = align_live(calc_live_goal_probability(live_stats, minute_int, lhsc, lasc, ld["hf"], ld["af"], league_code=_live_code(lm)), lm, live_stats, _have, ld["hf"], ld["af"])
 
                 if done:
                     atxt = st.session_state["live_analyses"][lid]
@@ -9181,8 +10214,8 @@ padding:.6rem 1rem;margin-bottom:.6rem;display:flex;align-items:center;gap:10px"
                     ca, cb = st.columns([4,1])
                     with ca:
                         st.caption(
-                            f"xG: {lhn} {live_stats.get('xg_h',0):.2f}–{live_stats.get('xg_a',0):.2f} {lan}  |  "
-                            f"Teh.Atak: {int(live_stats.get('dangerous_h',0))}–{int(live_stats.get('dangerous_a',0))}  |  "
+                            (f"xG: {lhn} {live_stats['xg_h']:.2f}–{live_stats['xg_a']:.2f} {lan}  |  " if "xg_h" in _have else "")+
+                            (f"Teh.Atak: {int(live_stats['dangerous_h'])}–{int(live_stats['dangerous_a'])}  |  " if "dangerous_h" in _have else "")+
                             f"Bkl.Ek Gol: {lp['expected_remaining']}  |  "
                             f"2.5 Üst: %{lp.get('o25',0)}"
                         )
@@ -9476,6 +10509,14 @@ def _render_walk_forward_result(bt_result, title="Walk-forward test"):
 # KONTROLLER
 # ══════════════════════════════════════════════════════════════════
 fetch_btn = _slot_btn.button("🔍 Maçları Çek", type="primary", use_container_width=True)
+_auto_open = st.sidebar.toggle("Açılışta bugünün maçlarını çek", value=bool(store()["prefs"].get("auto_open")), key="auto_open",
+                               help="Açıkken uygulama açılır açılmaz maçlar çekilir ve fırsatlar listelenir.")
+if _auto_open != bool(store()["prefs"].get("auto_open")):
+    store()["prefs"]["auto_open"] = _auto_open
+    store_save()
+if _auto_open and not st.session_state.get("_auto_done") and not st.session_state.matches:
+    fetch_btn = True
+st.session_state["_auto_done"] = True
 retry_btn = st.sidebar.button("🧹 Önbelleği temizle ve yeniden çek", use_container_width=True,
                               help="Sonuçlar eksik veya eski görünüyorsa kullan.")
 if retry_btn:
@@ -9597,6 +10638,8 @@ if fetch_btn:
                 country_name=_match_country,
                 couk_code=_CSV_HT.get(_key),
             )
+        if not matched_odds:  # anahtarsız gerçek oran
+            matched_odds = odds_from_espn(m.get("_espn_odds"))
         _market_xg = xg_from_odds(matched_odds)
         _odds_xg = _market_xg if _form_partial else None
         if (_key, _before) not in _contexts:
@@ -9604,6 +10647,9 @@ if fetch_btn:
         _ctx = _contexts[_key, _before]
         _nh, _na = match_team_name(hn, _ctx["names"]), match_team_name(an, _ctx["names"])
         _rated = rating_xg(_ctx["ratings"], _nh, _na)
+        if _rated and (_engine or {}).get("elo") and _nh in _ctx["elo"] and _na in _ctx["elo"]:
+            _eb = elo_blend(*(np.array([v]) for v in (*_rated, _ctx["elo"][_nh] - _ctx["elo"][_na])), _engine["elo"])
+            _rated = float(_eb[0][0]), float(_eb[1][0])
         _teams = (_ctx["ratings"] or {}).get("teams", {})
         _adjust = engine_adjust(_engine, _ctx, _nh, _na)
         _info = {"adjust": _adjust, "mxg": _market_xg, "rating": (_teams.get(_nh), _teams.get(_na)), "table": (table_note(_ctx, _nh), table_note(_ctx, _na)),
@@ -9621,14 +10667,16 @@ if fetch_btn:
             if _form_partial or None in (hxg, axg):
                 _form_partial = True
                 hxg, axg = _odds_xg or (fallback_xg(hf, af, _averages, True), fallback_xg(af, hf, _averages, False))
-            elif _engine:
-                if _rated and _engine["w"]:  # rakip gücüyle harmanla
-                    hxg, axg = (x * (1 - _engine["w"]) + y * _engine["w"] for x, y in zip((hxg, axg), _rated))
+            else:
+                _E = _engine or {"w": 0.0, "keep": 0.15}  # sınav yapılamadıysa piyasaya ağırlık ver
+                if _rated and _E["w"]:  # rakip gücüyle harmanla
+                    hxg, axg = (x * (1 - _E["w"]) + y * _E["w"] for x, y in zip((hxg, axg), _rated))
+                _info["own"] = float(hxg), float(axg)
                 if _market_xg:
                     _own, _mkt = (batch_model(*(np.array([v]) for v in (x, y, x * HT_GOAL_SHARE, y * HT_GOAL_SHARE)))
                                   for x, y in ((hxg, axg), _market_xg))
                     _info["gap"] = max(abs(sum(_own[f"{a}/{r}"][0] - _mkt[f"{a}/{r}"][0] for a in "1X2")) for r in "1X2") * 100
-                    hxg, axg = (x * _engine["keep"] + y * (1 - _engine["keep"]) for x, y in zip((hxg, axg), _market_xg))
+                    hxg, axg = (x * _E["keep"] + y * (1 - _E["keep"]) for x, y in zip((hxg, axg), _market_xg))
                 hxg, axg = round(float(hxg), 3), round(float(axg), 3)
             h_htxg = calc_ht_xg(hf, af, hxg)
             a_htxg = calc_ht_xg(af, hf, axg)
@@ -9892,13 +10940,15 @@ def build_surprise_coupon(ranked, per_type=1, max_matches=SURPRISE_MAX_MATCHES):
 
 def build_normal_coupon(pool, size, low=45.0, high=65.0, max_same=2):
     """Banko kadar güvenli olmayan, sürpriz kadar uzak olmayan seçimler."""
+    # önce kontroller, sonra gerçek orana göre beklenen değer (oran yoksa tipik şirket payı varsayılır), sonra maça özgü üstünlük
+    normal_key = lambda p: (_bet_score(p)[0], round(p["value"] if p["value"] is not None else -0.06, 2), p["edge"])
     best = []
     for item in pool:
         options = [p for p in match_bets(*item, [g for g in BET_GROUPS if g not in ("Çifte şans", "Oyuncu")])
                    if low <= p["pct"] < high and p["edge"] > 0]
         if options:
-            best.append(sorted(options, key=_bet_score, reverse=True)[:6])
-    best.sort(key=lambda b: (_bet_score(b[0])[0], b[0]["edge"]), reverse=True)
+            best.append(sorted(options, key=normal_key, reverse=True)[:6])
+    best.sort(key=lambda b: normal_key(b[0]), reverse=True)
     picks, count = [], {}
     for options in best:
         p = next((x for x in options if count.get(x["pick"], 0) < max_same), None)
@@ -9941,6 +10991,8 @@ def _coupon_table(picks):
         side = [f"oran {p['odds']:.2f}"] if p.get("odds") else []
         if p.get("ev") is not None:
             side.append(f"değer %{p['ev']:+.0f}")
+        elif p.get("value") is not None:
+            side.append(f"EV %{p['value'] * 100:+.1f}")
         if p.get("strong"):
             side.append("🟢 banko")
         if ((d.get("engine") or {}).get("gap") or 0) >= 12:
@@ -9950,7 +11002,7 @@ def _coupon_table(picks):
         if "checks" in p:
             c = p["checks"]
             why += '<div class="cp-meta">' + " · ".join(f"{n} {marks.get(c.get(k), '➖')}" for k, n in
-                                                        (("form", "Form"), ("kadro", "Kadro"), ("piyasa", "Piyasa"))) + "</div>"
+                                                        (("form", "Form"), ("kadro", "Kadro"), ("piyasa", "Piyasa"), ("deger", "Fiyat"))) + "</div>"
         rows.append(
             f'<div class="cp-row"><div><div class="cp-match">{i}. {escape(p["match"])}</div>'
             f'<div class="cp-meta">{_when_text(d.get("match") or {})} · {escape(str(d.get("league_name", "")))}</div>'
@@ -9966,8 +11018,7 @@ def _coupon_text(title, picks):
 
 
 def _combined_caption(picks):
-    combined = math.prod(p["pct"] / 100.0 for p in picks) * 100.0
-    st.caption(f"Kuponun tamamının tutma olasılığı (model tahmini): %{combined:.4g}")
+    coupon_summary_box(picks)
 
 
 # ── KG SÜRPRİZ KUPONU: İY KG VAR / MS KG VAR ayrı seçilebilir bahisler ──
@@ -10077,8 +11128,8 @@ def _kg_coupon_text(title, picks):
 # ══════════════════════════════════════════════════════════════════
 def _iddaa_market(pick):
     """Uygulamadaki seçimi bahis sitesindeki pazar adına yakın biçimde yazar."""
-    if pick in BET_MARKETS:
-        return BET_MARKETS[pick][1]
+    if pick in ALL_MARKETS:
+        return ALL_MARKETS[pick][1]
     for mark, text in (("(1)", "Maç Sonucu: 1"), ("(X)", "Maç Sonucu: X"), ("(2)", "Maç Sonucu: 2")):
         if pick.endswith(mark):
             return text
@@ -10099,10 +11150,10 @@ def _iddaa_market(pick):
     return {"6+ Gol": "Toplam Gol: 6+"}.get(pick, pick)
 
 
-def coupon_value(picks, odds, stake):
-    """Tek kolon (hepsi tutmalı) kuponun toplam oranı, kazancı ve beklenen net sonucu."""
-    chance = math.prod(p["pct"] / 100.0 for p in picks)
-    total = math.prod(odds)
+def coupon_value(picks, odds, stake, mdata=None):
+    """Tek kolon (hepsi tutmalı) kuponun toplam oranı, kazancı ve beklenen net sonucu. Aynı maçtan seçimler birlikte hesaplanır."""
+    m = coupon_math([dict(p, odds=o) for p, o in zip(picks, odds)], None) if mdata is None else coupon_math_fixed(picks, odds, mdata)
+    chance, total = (m["chance"] if m else 0.0), math.prod(odds)
     return {"chance": chance * 100.0, "total": total, "payout": total * stake, "expected": (chance * total - 1.0) * stake}
 
 
@@ -10123,16 +11174,17 @@ def render_play_panel(name, picks, mdata):
         st.link_button("🌐 iddaa.com'u aç", "https://www.iddaa.com/")
         st.markdown("**2.** Oynamadan önce sitede gördüğün oranları yaz; değip değmediğini hesaplayayım.")
         odds = []
+        picks = [price_pick(p, mdata) for p in picks]
         for i, p in enumerate(picks):
             fair = 100.0 / max(p["pct"], 0.01)
             odd = st.number_input(f"{p['match']} · {_iddaa_market(p['pick'])} (en az {fair:.2f} olmalı)",
-                                  min_value=1.0, value=1.0, step=0.05, format="%.2f", key=f"{key}_o{i}")
+                                  min_value=1.0, value=max(1.0, float(p.get("odds") or 1.0)), step=0.05, format="%.2f", key=f"{key}_o{i}")
             odds.append(odd)
         stake = st.number_input("Kupon bedeli (TL)", min_value=1.0, value=50.0, step=10.0, key=f"{key}_stake")
         if any(o <= 1.0 for o in odds):
             st.caption("Hesap için bütün oranları gir.")
             return
-        v = coupon_value(picks, odds, stake)
+        v = coupon_value(picks, odds, stake, mdata)
         c1, c2, c3, c4 = st.columns(4)
         c1.metric("Toplam oran", f"{v['total']:.2f}")
         c2.metric("Tutarsa ödeme", f"{v['payout']:,.0f} TL", help="Varsa vergi kesintisi dahil değildir.")
@@ -10143,66 +11195,78 @@ def render_play_panel(name, picks, mdata):
             st.error("Bu oranlarla kupon modele göre zararda. Oynamamak daha doğru."
                      + (f" Oranı düşük kalan: {', '.join(bad)}" if bad else ""))
         else:
-            bank = st.number_input("Bahis için ayırdığın toplam kasa (TL)", min_value=0.0, value=1000.0, step=100.0, key=f"{key}_bank")
-            advice = stake_advice(v["chance"], v["total"], bank)
-            st.info(f"Model bu oranları değerli buluyor. Bu kasa için en fazla **{advice:,.0f} TL** yatır"
-                    + (f"; girdiğin {stake:,.0f} TL fazla." if stake > advice else ".")
-                    + " Model yanılabilir; bu bir kazanç garantisi değildir.")
+            _kasa = bank_settings()
+            _durum = bank_limits(store()["bets"], _kasa)
+            advice = 0.0 if _durum["blocked"] else suggest_stake(v["chance"] / 100, v["total"], _kasa, bank_stats(store()["bets"], _kasa["budget"])["bank"], _durum["left"])
+            st.info(f"Bu oranlarla beklenen değer artı. Kasana göre üst sınır **{advice:,.0f} TL**" + (f"; girdiğin {stake:,.0f} TL riskli, yüksek." if stake > advice else ".")
+                    + ("" if value_proven() else " Ama bu tür bahisler geçmiş sınavda kârlı çıkmadı; en doğrusu önce parasız izlemek."))
+        _durum = bank_limits(store()["bets"], bank_settings())
+        if _durum["blocked"]:
+            st.error("🛑 " + "; ".join(_durum["why"]) + ". Bugün oynama.")
+        _son = [x for x in store()["bets"] if x["res"] in ("Kazandı", "Kaybetti")][-1:]
+        if _son and _son[0]["res"] == "Kaybetti" and stake > _son[0]["stake"] * 1.5:
+            st.warning("Son kuponun kaybetti ve tutarı artırıyorsun. Kaybı kovalamak kasayı en hızlı eriten yoldur.")
         st.markdown("**3.** Sitede oynadıysan takibe ekle.")
         if st.button("✅ Oynadım, takibe ekle", key=f"{key}_save"):
-            st.session_state.setdefault("played_coupons", []).append({
-                "Tarih": time.strftime("%Y-%m-%d"), "Kupon": name, "Seçimler": " / ".join(
-                    f"{p['match']}: {_iddaa_market(p['pick'])}" for p in picks),
-                "Oran": round(v["total"], 2), "Bedel": float(stake), "Olasılık %": round(v["chance"], 3), "Sonuç": "Bekliyor"})
+            add_bet(name, [dict(p, odds=o) for p, o in zip(picks, odds)], v["total"], stake, v["chance"], mdata)
             st.success("Takibe eklendi.")
 
 
-def coupon_summary(rows):
-    done = [r for r in rows if r["Sonuç"] in ("Kazandı", "Kaybetti")]
-    spent = sum(float(r["Bedel"]) for r in done)
-    back = sum(float(r["Bedel"]) * float(r["Oran"]) for r in done if r["Sonuç"] == "Kazandı")
-    return {"n": len(done), "won": sum(r["Sonuç"] == "Kazandı" for r in done), "spent": spent, "net": back - spent,
-            "expected": sum(float(r["Olasılık %"]) for r in done) / 100.0}
+def coupon_math_fixed(picks, odds, mdata):
+    """coupon_math, ama oranlar kullanıcının girdiği değerlerle sabit."""
+    m = coupon_math(picks, mdata)
+    return dict(m, odds=math.prod(odds)) if m else None
 
 
 def render_coupon_tracker():
-    rows = st.session_state.setdefault("played_coupons", [])
-    limit = st.number_input("Günlük bütçem (TL)", min_value=0.0, value=200.0, step=50.0, key="cp_budget")
-    today = sum(float(r["Bedel"]) for r in rows if r["Tarih"] == time.strftime("%Y-%m-%d"))
-    if today > limit:
-        st.error(f"Bugün {today:,.0f} TL oynadın, belirlediğin bütçe {limit:,.0f} TL. Bugünlük burada bırak.")
-    else:
-        st.caption(f"Bugün oynanan: {today:,.0f} TL / {limit:,.0f} TL")
-    up = st.file_uploader("Kayıtlı takip dosyasını yükle (CSV)", type=["csv"], key="cp_track_up")
+    """Oynanan bahisler: otomatik ya da elle sonuçlanır, kalıcı kayıttadır."""
+    render_bank()
+    rows = store()["bets"]
+    with st.expander("➕ Uygulama dışında oynadığın bahsi ekle"):
+        c = st.columns([3, 1, 1])
+        text = c[0].text_input("Açıklama", key="nb_text", placeholder="Takım A — Takım B: 2,5 Üst")
+        odd = c[1].number_input("Oran", 1.01, 100000.0, 2.0, 0.05, key="nb_odds")
+        stake = c[2].number_input("Tutar (TL)", 1.0, value=10.0, step=5.0, key="nb_stake")
+        if st.button("Ekle", key="nb_add", disabled=not text.strip()):
+            add_bet("Elle", [], odd, stake, 0.0, text=text.strip())
+            st.rerun()
+    up = st.file_uploader("Eski takip dosyasını yükle (kupon_takip.csv)", type=["csv"], key="cp_track_up")
     if up is not None and st.session_state.get("_track_loaded") != up.file_id:
         try:
-            loaded = pd.read_csv(up)
-            need = ["Tarih", "Kupon", "Seçimler", "Oran", "Bedel", "Olasılık %", "Sonuç"]
-            if not set(need) <= set(loaded.columns):
-                raise ValueError("beklenen sütunlar yok")
-            rows.extend(r for r in loaded[need].to_dict("records") if r not in rows)
+            have = {(b["at"], b["text"]) for b in rows}
+            for r in pd.read_csv(up).to_dict("records"):
+                b = {"at": f"{r['Tarih']}T12:00:00+00:00", "kind": r["Kupon"], "text": r["Seçimler"], "picks": [], "odds": float(r["Oran"]),
+                     "stake": float(r["Bedel"]), "chance": float(r["Olasılık %"]), "res": r["Sonuç"]}
+                if (b["at"], b["text"]) not in have:
+                    rows.append(b)
             st.session_state["_track_loaded"] = up.file_id
-        except Exception as exc:
+            store_save()
+        except (KeyError, ValueError, TypeError) as exc:
             st.error(f"Takip dosyası okunamadı: {exc}")
     if not rows:
-        st.caption("Henüz kayıtlı kupon yok.")
+        st.caption("Henüz kayıtlı bahis yok.")
         return
     options = ["Bekliyor", "Kazandı", "Kaybetti", "İptal"]
-    for i, r in enumerate(rows):
+    for i in sorted(range(len(rows)), key=lambda i: rows[i]["at"], reverse=True)[:40]:
+        r = rows[i]
         c1, c2 = st.columns([4, 1])
-        c1.markdown(f"**{r['Tarih']} · {r['Kupon']}** · {float(r['Bedel']):.0f} TL · oran {float(r['Oran']):.2f}")
-        c1.caption(r["Seçimler"])
-        r["Sonuç"] = c2.selectbox("Sonuç", options, index=options.index(r["Sonuç"]) if r["Sonuç"] in options else 0,
-                                  key=f"cp_res_{i}")
-    t = coupon_summary(rows)
-    if t["n"]:
-        c1, c2, c3 = st.columns(3)
-        c1.metric("Sonuçlanan", f"{t['won']} / {t['n']} kazandı", help=f"Modelin beklediği: {t['expected']:.2f} kupon")
-        c2.metric("Yatırılan", f"{t['spent']:,.0f} TL")
-        c3.metric("Net", f"{t['net']:+,.0f} TL")
-    st.download_button("⬇️ Takibi kaydet (CSV)", pd.DataFrame(rows).to_csv(index=False).encode("utf-8-sig"),
-                       "kupon_takip.csv", key="cp_track_down")
-    st.caption("Uygulama kapanınca liste silinir; dosyayı indirip sonra yeniden yükle.")
+        icon = {"tuttu": "✅", "tutmadı": "❌", "iptal": "➖"}
+        c1.markdown(f"**{r['at'][:10]} · {r['kind']}** · {r['stake']:.0f} TL · oran {r['odds']:.2f}" + (f" · net {bet_net(r):+,.0f} TL" if r["res"] in ("Kazandı", "Kaybetti") else ""))
+        c1.caption(" / ".join(f"{icon.get(p.get('res'), '⏳')} {p['match']}: {_iddaa_market(p['pick'])}" for p in r["picks"]) or r["text"])
+        new = c2.selectbox("Sonuç", options, index=options.index(r["res"]) if r["res"] in options else 0, key=f"cp_res_{i}_{r['res']}")
+        if new != r["res"]:
+            r["res"] = new
+            store_save()
+            st.rerun()
+    kinds = sorted({r["kind"] for r in rows if r["res"] in ("Kazandı", "Kaybetti")})
+    if kinds:
+        st.markdown("**Kupon türüne göre gerçek sonucun**")
+        st.dataframe(pd.DataFrame([dict(zip(("Tür", "Bahis", "Kazanma %", "Net TL", "Yield %"),
+                                            (k, t["n"], round(t["rate"]), round(t["net"]), round(t["yield"], 1))))
+                                   for k in kinds for t in [bank_stats([r for r in rows if r["kind"] == k], bank_settings()["budget"])]]),
+                     hide_index=True, use_container_width=True)
+    st.download_button("⬇️ Bahislerimi indir (CSV)", pd.DataFrame([{k: v for k, v in r.items() if k != "picks"} for r in rows]).to_csv(index=False).encode("utf-8-sig"),
+                       "bahislerim.csv", key="cp_track_down")
 
 
 def render_coupon_section(mdata):
@@ -10245,9 +11309,15 @@ def render_coupon_section(mdata):
             for d in done:
                 st.markdown(f"**{d['match']['homeTeam']['name']} — {d['match']['awayTeam']['name']}** ({_when_text(d['match'])})")
                 st.markdown("\n".join(f"- {x}" for x in deep_lines(d)))
-    tab_b, tab_p, tab_n, tab_s, tab_6, tab_k = st.tabs(
-        ["🟢 Banko", "👤 Oyuncu", "🟡 Normal", "💣 Sürpriz", "🔥 6+ Gol", "🎲 KG Sürpriz"])
+    tab_b, tab_p, tab_n, tab_s, tab_6, tab_k, tab_o = st.tabs(
+        ["🟢 Banko", "👤 Oyuncu", "🟡 Normal", "💣 Sürpriz", "🔥 6+ Gol", "🎲 KG Sürpriz", "✍️ Kendi kuponum"])
     texts = []
+
+    with tab_o:
+        own = render_builder(pool, mdata)
+        if own:
+            texts.append(_coupon_text("KENDİ KUPONUM", own))
+            render_play_panel("KENDİ KUPONUM", own, mdata)
 
     with tab_s:
         c1, c2, c3 = st.columns([2, 1, 1], vertical_alignment="bottom")
@@ -10262,6 +11332,14 @@ def render_coupon_section(mdata):
         else:
             st.markdown("**Karışık sürpriz kuponu** — her türün en yüksek olasılıklı maçı")
             _coupon_table(picks)
+            with st.expander("Olasılığı düşük ama fiyatı avantajlı olanlar"):
+                cheap = [r for p in pool for r in value_rows(p[3]) if r["odds"] >= 4 and r["ev"] > 0 and r["trust"]]
+                if cheap:
+                    st.dataframe(pd.DataFrame([{"Maç": r["Maç"], "Bahis": r["Bahis"], "Olasılık %": round(r["p"] * 100, 1), "Oran": r["odds"], "EV %": round(r["ev"] * 100, 1),
+                                                "Value": r["cls"], "Not": r["note"]} for r in sorted(cheap, key=lambda r: -r["ev"])[:15]]), hide_index=True, use_container_width=True)
+                    _value_exam_note()
+                else:
+                    st.caption("Gerçek oranı adil orandan yüksek, 4,00 ve üzeri oranlı bahis yok. Yalnızca oranı yüksek diye bir bahis burada gösterilmez.")
             with st.expander("Her türün ilk 5 maçı"):
                 for g in groups:
                     st.markdown(f"**{g}**")
@@ -10325,7 +11403,7 @@ def render_coupon_section(mdata):
             texts.append(_coupon_text("BANKO KUPONU", picks))
             render_play_panel("BANKO KUPONU", picks, mdata)
         st.caption("Form: iki takımın son maçlarının en az %60'ında tuttu · Kadro: önemli hücum eksiği yok · "
-                   "Piyasa: gerçek oranlar modelle uyumlu · ➖ veri yok")
+                   "Piyasa: gerçek oranlar modelle uyumlu · Fiyat: oran adil orana yakın · ➖ veri yok")
 
     with tab_p:
         kind = st.radio("Bahis", ["Gol atar", "1+ isabetli şut"], horizontal=True, key="cp_player_kind")
@@ -10405,18 +11483,14 @@ def _when_text(match):
     return when.strftime("%d.%m %H:%M") if when else ""
 
 
-def stat_grid(items):
-    st.markdown('<div class="st-grid">' + "".join(
-        f'<div class="st-box"><div>{label}</div><b>{value}</b></div>' for label, value in items) + "</div>",
-        unsafe_allow_html=True)
-
-
 def render_match_summary(d):
     """Seçili maçın tek bakışta özeti."""
     st_, m = d["stats"], d["match"]
     st.markdown(f"#### {m['homeTeam']['name']} — {m['awayTeam']['name']}")
     st.caption(f"{_when_text(m)} · {d.get('league_name', '')} · Veri: {d.get('veri', '')}")
     combos = dict(st_.get("combos", []))
+    final = {k: v * 100 for k, v in model_probs(d)["final"].items()}  # bütün ekranlarda aynı yüzde
+    st_ = dict(st_, p1=final.get("MS 1", 0), px=final.get("MS X", 0), p2=final.get("MS 2", 0), u25=final.get("2.5 Üst", 0), kg=final.get("MS KG VAR", 0), u6=final.get("6+ Gol", 0))
     ht = lambda h, a: score_probability(d.get("top_ht", []), h, a)
     best = standout_score(d.get("top_ms")) or (0, 0, 0)
     groups = (
@@ -10438,12 +11512,6 @@ if _has_data:
     _scope = st.session_state.get("_fetched_scope")
     if _scope and _scope != (str(sel_date), sel_label):
         st.info("Tarih veya lig değişti. Yeni sonuçlar için **Maçları Çek**'e bas.")
-    stat_grid([
-        ("Maç", len(_vals)),
-        ("Lig", len({(d.get("league_country"), d.get("league_name")) for d in _vals})),
-        ("Takım verisi tam", sum(not d.get("form_partial") and not d.get("form_missing") for d in _vals)),
-        ("Gerçek oranlı", sum(bool(d.get("raw_odds")) for d in _vals)),
-    ])
 
 if _has_data and st.session_state.pop("_deep_pending", False):
     try:
@@ -10460,10 +11528,25 @@ if _has_data and st.session_state.pop("_ledger_pending", False):
             "💣 Sürpriz": build_surprise_coupon(rank_surprises(_pool), 1), "🔥 6+ Gol": build_six_plus_coupon(_pool, 2),
             "🎲 KG Sürpriz": build_kg_surprise_coupon(_pool, "Dengeli Sürpriz", {"kg_combo"}, 4),
         }, st.session_state.mdata, *st.session_state["_fetched_scope"])
+    try:
+        settle_store()  # önceki günlerin sonuçları
+        record_predictions(st.session_state.mdata)
+    except Exception as exc:
+        st.warning(f"Tahmin defteri güncellenemedi ({type(exc).__name__}).")
 
-tab_coupon, tab_scan, tab_match, tab_track, tab_test = st.tabs(
-    ["🧾 Kuponlar", "📊 Maç tarama", "⚽ Maç detayı", "📒 Takip", "📈 Geçmiş testi"])
+home_metrics(st.session_state.mdata if _has_data else {})
+tab_radar, tab_coupon, tab_scan, tab_match, tab_track, tab_perf, tab_test = st.tabs(
+    ["🎯 Fırsat radarı", "🧾 Kuponlar", "📊 Maç tarama", "⚽ Maç detayı", "💰 Kasa ve takip", "📊 Performans", "📈 Geçmiş testi"])
 _START_HINT = "Yukarıdan tarih ve lig seçip **🔍 Maçları Çek** düğmesine bas."
+
+with tab_radar:
+    if _has_data:
+        render_radar(st.session_state.mdata)
+    else:
+        st.info(_START_HINT)
+
+with tab_perf:
+    render_performance()
 
 with tab_coupon:
     if _has_data:
@@ -10576,6 +11659,8 @@ with tab_match:
         _sel = st.session_state.mdata.get(_shown[_idx]["id"], {})
         if _sel.get("stats", {}).get("model_available"):
             render_match_summary(_sel)
+        st.markdown("**💰 Bütün bahisler ve değer**")
+        render_value_detail(_sel)
         render_deep(_sel)
         render_prematch(_sel)
         for m in [_shown[_idx]]:
@@ -10703,13 +11788,14 @@ with tab_match:
 
 
 with tab_track:
-    render_ledger()
-    st.divider()
     st.markdown("#### 💰 Gerçekten oynadıklarım")
     render_coupon_tracker()
+    st.divider()
+    render_ledger()
 
 with tab_test:
     render_model_card(st.session_state.get("_engine"))
+    render_value_exam(st.session_state.get("_engine"))
     st.divider()
     st.markdown("#### Model geçmişte ne kadar tuttu?")
     st.caption("Tahminler sadece maç tarihinden önceki sonuçlarla üretilir. Böylece gelecek sonuçları geçmiş tahminlere sızdırmayan kronolojik test yapılır.")
